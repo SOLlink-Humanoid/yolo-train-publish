@@ -1,0 +1,9 @@
+# Local tooling: compile / submit the pipeline and run steps.py by hand.
+# kfp and kfp-kubernetes are pinned to the releases that match the cluster's
+# Kubeflow Pipelines backend (2.2.0).
+kfp==2.7.0
+kfp-kubernetes==1.2.0
+PyYAML
+# Same versions as kubeflow.pip_packages in config.yaml (what the steps install in the pod).
+huggingface_hub==2.4.0
+paramiko==5.1.0
