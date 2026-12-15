@@ -22,7 +22,17 @@ def load_config_mlx(path: Path) -> dict:
 
 
 def main() -> None:
-    cfg = load_config_mlx(LOCAL_DIR / "config.yaml")
+    import argparse
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=LOCAL_DIR / "config.yaml",
+        help="pipeline settings (default: local/config.yaml)",
+    )
+    args = p.parse_args()
+    cfg = load_config_mlx(args.config)
     if "mlxp" not in cfg:
         sys.exit("error: local/config.yaml needs an mlxp: section")
     compile_pipeline(cfg, PACKAGE)
