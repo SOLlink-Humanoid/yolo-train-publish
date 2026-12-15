@@ -33,6 +33,27 @@ def read_kubeconfig(creds: dict) -> str:
     fail("mlxp.kubeconfig_file or mlxp.kubeconfig is required")
 
 
+def kubectl_kubeconfig_path(creds: dict) -> Path:
+    """Path to a kubeconfig file for local kubectl (same cluster auth as MLX_KUBECONFIG)."""
+    path_ref = (creds.get("mlxp") or {}).get("kubeconfig_file", "").strip()
+    inline = (creds.get("mlxp") or {}).get("kubeconfig", "").strip()
+    if path_ref:
+        text = read_key_file(path_ref, "mlxp.kubeconfig_file")
+        p = Path(path_ref).expanduser()
+        if not p.is_absolute():
+            p = (ROOT / p).resolve()
+        if p.is_file() and text.lstrip().startswith("apiVersion:"):
+            return p
+        tmp = LOCAL / ".mlx-kubectl.kubeconfig.yaml"
+        tmp.write_text(text, encoding="utf-8")
+        return tmp
+    if inline:
+        tmp = LOCAL / ".mlx-kubectl.kubeconfig.yaml"
+        tmp.write_text(inline, encoding="utf-8")
+        return tmp
+    fail("mlxp.kubeconfig_file or mlxp.kubeconfig is required for kubectl")
+
+
 def collect(cfg: dict, creds: dict) -> dict:
     data = {
         "LABEL_SOURCE_TOKEN": credential(creds, "label_source", "token"),
@@ -62,10 +83,14 @@ def main() -> None:
     cfg = load_config_mlx(args.config)
     if "mlxp" not in cfg:
         fail("config needs mlxp section")
-    data = collect(cfg, load_yaml(args.credentials))
+    creds = load_yaml(args.credentials)
+    data = collect(cfg, creds)
     ns, name = cfg["kubeflow"]["namespace"], cfg["kubeflow"]["credentials_secret"]
+    kc = kubectl_kubeconfig_path(creds)
     for k, v in data.items():
         print(f"  {k:<22} {'set' if v else 'empty'}")
+    print(f"  kubectl kubeconfig       {kc}")
+    print(f"  secret namespace         {ns}")
     if args.dry_run:
         return
     manifest = {
@@ -75,14 +100,25 @@ def main() -> None:
         "type": "Opaque",
         "stringData": data,
     }
-    kubectl = ["kubectl", "--namespace", ns]
+    kubectl = ["kubectl", f"--kubeconfig={kc}", "--namespace", ns]
     exists = subprocess.run(kubectl + ["get", "secret", name], capture_output=True).returncode == 0
-    subprocess.run(
+    proc = subprocess.run(
         kubectl + ["replace" if exists else "create", "-f", "-"],
         input=json.dumps(manifest),
         text=True,
-        check=True,
+        capture_output=True,
     )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        print(err, file=sys.stderr)
+        if "Forbidden" in err and "secrets" in err:
+            fail(
+                f"cannot create Secret in namespace {ns!r}. "
+                f"Set kubeflow.namespace in local/config.yaml to the namespace where "
+                f"Kubeflow Pipelines runs (your cluster may use p-omni, not kubeflow). "
+                f"Check: kubectl --kubeconfig=... auth can-i create secrets -n <ns>"
+            )
+        fail(f"kubectl failed ({proc.returncode})")
 
 
 if __name__ == "__main__":
