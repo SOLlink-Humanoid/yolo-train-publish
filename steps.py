@@ -41,6 +41,11 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+try:
+    from pipeline_manifest import manifest_digest, manifests_match
+except ImportError:
+    from .pipeline_manifest import manifest_digest, manifests_match
+
 PIPELINE_NAME = "yolo-label-train-publish"
 RESOURCE_DIR = Path(__file__).resolve().parent / "remote"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
@@ -188,6 +193,42 @@ def hf_api(token: str):
 
     return HfApi(token=token or None)
 
+
+
+
+def hf_read_json_file(api, repo_id: str, repo_type: str, path_in_repo: str, revision: str, token: str) -> dict | None:
+    """Download a small JSON file from a Hugging Face repo revision."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        local = hf_hub_download(
+            repo_id=repo_id,
+            repo_type=repo_type,
+            filename=path_in_repo,
+            revision=revision,
+            token=token or None,
+        )
+    except EntryNotFoundError:
+        return None
+    except Exception as exc:
+        log(f"  could not read {path_in_repo} @ {revision[:8]}: {exc}")
+        return None
+    try:
+        return json.loads(Path(local).read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+
+
+def current_run_manifest_from_args(args) -> tuple[dict | None, str | None]:
+    path = (getattr(args, "run_manifest_json", None) or "").strip()
+    digest = (getattr(args, "run_manifest_digest", None) or "").strip()
+    if path:
+        manifest = parse_json_object(Path(path).read_text(encoding="utf-8"), "run_manifest_json")
+        return manifest, str(manifest.get("digest") or manifest_digest(manifest))
+    if digest:
+        return None, digest
+    return None, None
 
 def hf_version_tags(api, repo_id: str, repo_type: str) -> dict[int, str]:
     """Map version number -> commit sha for every tag named v<N>. Empty if the repo does not exist."""
@@ -474,7 +515,7 @@ def cmd_preflight(a) -> None:
     if a.version > 0:
         version = a.version
         if version in tags:
-            raise StepError(f"version v{version} already exists in {model_repo}; pick another version or use 0 for auto")
+            log(f"  WARNING: model repo {model_repo} already has v{version}; publish will skip or fail if inputs differ")
     else:
         version = max(tags, default=0) + 1
     log(f"  existing model versions: {', '.join(f'v{n}' for n in sorted(tags)) or '(none)'}")
@@ -827,20 +868,73 @@ def cmd_ingest(a) -> None:
     version = int(a.version)
     repo_id, _ = parse_hf_repo(a.hf_dataset_repo, "dataset", "hf_dataset.url")
     token = need_env("HF_DATASET_TOKEN", "Hugging Face dataset token")
+    api = hf_api(token)
+    current_manifest, current_digest = current_run_manifest_from_args(a)
+    tags = hf_version_tags(api, repo_id, "dataset")
+    if version in tags:
+        revision = tags[version]
+        stored = hf_read_json_file(api, repo_id, "dataset", "ylp/run_manifest.json", revision, token)
+        if stored and current_digest:
+            current_compare = current_manifest or {"digest": current_digest, "schema": stored.get("schema", 1)}
+            if not manifests_match(stored, current_compare):
+                raise StepError(
+                    f"dataset v{version} exists in {repo_id} with different inputs "
+                    f"(stored {stored.get('digest', '?')[:12]}… vs current {current_digest[:12]}…)"
+                )
+            log(f"[ingest] skip ingest: dataset v{version} already published with matching manifest")
+            summary = hf_read_json_file(api, repo_id, "dataset", "ylp/dataset_summary.json", revision, token)
+            if not summary:
+                summary = {
+                    "image_count": stored.get("training", {}).get("image_count"),
+                    "skipped": True,
+                    "version": version,
+                }
+            out_rev = getattr(a, "out_revision", None) or getattr(a, "dataset_revision_out", None)
+            out_sum = getattr(a, "out_summary", None) or getattr(a, "dataset_summary_out", None)
+            write_output(out_rev, revision)
+            write_output(out_sum, json.dumps(summary))
+            log(f"ingest OK (skipped) -> https://huggingface.co/datasets/{repo_id}/tree/{revision}")
+            return
+        if stored and not current_digest:
+            raise StepError(
+                f"dataset v{version} already exists in {repo_id}; pass --run-manifest-json or --run-manifest-digest to compare"
+            )
+        if not stored:
+            log(
+                f"WARNING: dataset v{version} exists without ylp/run_manifest.json; "
+                "skipping ingest (cannot verify label/training inputs match)"
+            )
+            out_rev = getattr(a, "out_revision", None) or getattr(a, "dataset_revision_out", None)
+            out_sum = getattr(a, "out_summary", None) or getattr(a, "dataset_summary_out", None)
+            write_output(out_rev, revision)
+            write_output(out_sum, json.dumps({"skipped": True, "version": version}))
+            log(f"ingest OK (skipped) -> https://huggingface.co/datasets/{repo_id}/tree/{revision}")
+            return
+
     work = Path(tempfile.mkdtemp(prefix="ylp-ingest-"))
     try:
         log("[1/3] Download labelled data")
-        source = fetch_label_source(a.source_url.strip(), a.auth, work)
+        source_url = (getattr(a, "source_url", None) or getattr(a, "label_source", "") or "").strip()
+        source_auth = getattr(a, "auth", None) or getattr(a, "label_source_auth", "bearer")
+        source = fetch_label_source(source_url, source_auth, work)
 
         log("[2/3] Validate YOLO dataset")
-        root, manifest = prepare_dataset(source, version, a.source_url.strip())
+        root, manifest = prepare_dataset(source, version, (getattr(a, 'source_url', None) or getattr(a, 'label_source', '') or '').strip())
         for key, info in manifest["splits"].items():
             log(f"  {key}: {info['images']} images ({info['labeled_images']} labelled, {info['background_images']} background) in {info['path']}/")
         log(f"  classes ({manifest['nc']}): {manifest['class_counts']}")
 
         log(f"[3/3] Upload to Hugging Face dataset repo {repo_id}")
-        api = hf_api(token)
         api.create_repo(repo_id, repo_type="dataset", private=as_bool(a.private), exist_ok=True)
+        manifest_path = (getattr(a, "run_manifest_json", None) or "").strip()
+        if manifest_path:
+            ylp = root / "ylp"
+            ylp.mkdir(exist_ok=True)
+            manifest_obj = parse_json_object(Path(manifest_path).read_text(encoding="utf-8"), "run_manifest_json")
+            (ylp / "run_manifest.json").write_text(json.dumps(manifest_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            summary_obj = {k: manifest[k] for k in ("image_count", "label_instance_count", "splits", "class_counts") if k in manifest}
+            (ylp / "dataset_summary.json").write_text(json.dumps(summary_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
         if not (root / "README.md").is_file() and not api.file_exists(repo_id, "README.md", repo_type="dataset"):
             (root / "README.md").write_text(dataset_card(repo_id, manifest), encoding="utf-8")
             log("  no dataset card yet: generated README.md")
@@ -1102,7 +1196,18 @@ def cmd_publish(a) -> None:
     path_in_repo = (a.path_in_repo or "best.pt").strip().strip("/")
     tag = f"v{version}"
     api = hf_api(token)
-    if version in hf_version_tags(api, repo_id, "model"):
+    model_tags = hf_version_tags(api, repo_id, "model")
+    expected_digest = (getattr(a, "run_manifest_digest", None) or "").strip() or None
+    if version in model_tags:
+        rev = model_tags[version]
+        existing = hf_read_json_file(api, repo_id, "model", "training/run.json", rev, token)
+        if existing and expected_digest and existing.get("manifest_digest") == expected_digest:
+            log(f"[publish] skip publish: model {tag} already exists with matching manifest_digest")
+            url = f"https://huggingface.co/{repo_id}/tree/{tag}"
+            write_output(a.out_revision, rev)
+            write_output(a.out_url, url)
+            log(f"publish OK (skipped) -> {url}")
+            return
         raise StepError(f"{repo_id} already has a {tag} tag; published versions are never overwritten")
 
     stage = Path(tempfile.mkdtemp(prefix="ylp-publish-"))
@@ -1146,6 +1251,7 @@ def cmd_publish(a) -> None:
             "train_params": summary.get("train_params"),
             "dataset": {"repo": dataset_repo, "revision": a.dataset_revision, "url": f"https://huggingface.co/datasets/{dataset_repo}/tree/{a.dataset_revision}"},
             "metrics": metrics,
+            "manifest_digest": expected_digest,
         }
         (stage / "training" / "run.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -1192,13 +1298,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_preflight)
 
     p = sub.add_parser("ingest", help="label URL -> Hugging Face dataset repo")
-    p.add_argument("--source-url", required=True)
+    p.add_argument("--source-url")
     p.add_argument("--auth", default="bearer")
     p.add_argument("--hf-dataset-repo", required=True)
     p.add_argument("--private", default="true")
     p.add_argument("--version", type=int_arg, required=True)
     p.add_argument("--out-revision")
     p.add_argument("--out-summary")
+    p.add_argument("--dataset-revision-out", dest="dataset_revision_out")
+    p.add_argument("--dataset-summary-out", dest="dataset_summary_out")
+    p.add_argument("--label-source")
+    p.add_argument("--label-source-auth", default="bearer")
+    p.add_argument("--project")
+    p.add_argument("--run-manifest-json", default="", help="path to run manifest JSON file")
+    p.add_argument("--run-manifest-digest", default="", help="expected manifest digest string")
     p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser("sync", help="Hugging Face dataset repo -> GPU server")
@@ -1235,6 +1348,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dataset-revision", required=True)
     p.add_argument("--out-revision")
     p.add_argument("--out-url")
+    p.add_argument("--run-manifest-digest", default="", help="expected manifest digest for skip/idempotency")
     p.set_defaults(func=cmd_publish)
     return parser
 
