@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -17,13 +18,15 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-import yaml
 from huggingface_hub import HfApi
 
 import mlx_notebook
+from pipeline_manifest import build_run_manifest, manifests_match
 from roboflow_source import RoboflowSourceError, expand_roboflow_url
 
 ROOT = Path(__file__).resolve().parent
+PIPELINE_NAME = "yolo-label-train-publish-mlx"
+RUN_STATE_NAME = "run_state.json"
 
 
 def fail(msg: str) -> None:
@@ -83,18 +86,131 @@ def parse_hf_repo(url: str, repo_type: str) -> str:
     return url
 
 
+def training_payload(train_params_json: str) -> dict:
+    try:
+        return json.loads(train_params_json or "{}")
+    except json.JSONDecodeError as exc:
+        fail(f"invalid train-params JSON: {exc}")
+
+
+def make_manifest(args, label_url: str, label_auth: str) -> dict:
+    return build_run_manifest(
+        pipeline_name=PIPELINE_NAME,
+        project=args.project,
+        version=int(args.version),
+        label_source_url=label_url,
+        label_source_auth=label_auth,
+        hf_dataset_repo=args.hf_dataset_repo,
+        hf_model_repo=getattr(args, "hf_model_repo", "") or "",
+        hf_model_path_in_repo=getattr(args, "path_in_repo", "best.pt") or "best.pt",
+        hf_model_private=bool(getattr(args, "hf_model_private", False)),
+        mlxp={
+            "namespace": args.mlxp_namespace,
+            "notebook": args.mlxp_notebook,
+            "work_dir": args.mlxp_work_dir,
+            "container": getattr(args, "mlxp_container", ""),
+            "python_bin": getattr(args, "mlxp_python_bin", "python3"),
+            "ultralytics_version": getattr(args, "mlxp_ultralytics_version", ""),
+        },
+        training=training_payload(getattr(args, "train_params", "{}")),
+    )
+
+
+def resolve_label_source(url: str, auth: str) -> tuple[str, str]:
+    expanded, forced_auth = expand_roboflow_url(url, os.environ.get("LABEL_SOURCE_TOKEN", ""))
+    if forced_auth:
+        return expanded, forced_auth
+    return url.strip(), auth
+
+
+def hf_version_tags(api: HfApi, repo_id: str, repo_type: str) -> dict[int, str]:
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    try:
+        refs = api.list_repo_refs(repo_id, repo_type=repo_type)
+    except RepositoryNotFoundError:
+        return {}
+    tags: dict[int, str] = {}
+    for tag in refs.tags or []:
+        m = re.fullmatch(r"v(\d+)", tag.name)
+        if m:
+            tags[int(m.group(1))] = tag.target_commit
+    return tags
+
+
+def hf_read_json(repo_id: str, repo_type: str, revision: str, filename: str, token: str) -> dict | None:
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        path = hf_hub_download(
+            repo_id=repo_id, repo_type=repo_type, revision=revision, filename=filename, token=token
+        )
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (EntryNotFoundError, FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def remote_cat(kf: Path, ns: str, pod: str, container: str, path: str) -> str | None:
+    q = shlex.quote
+    r = mlx_notebook.exec_cmd(
+        kf, ns, pod, container, f"test -f {q(path)} && cat {q(path)}", check=False
+    )
+    if r.returncode != 0:
+        return None
+    return r.stdout
+
+
+def remote_test(kf: Path, ns: str, pod: str, container: str, path: str) -> bool:
+    q = shlex.quote
+    r = mlx_notebook.exec_cmd(kf, ns, pod, container, f"test -e {q(path)}", check=False)
+    return r.returncode == 0
+
+
+def write_remote_json(kf: Path, ns: str, pod: str, container: str, path: str, payload: dict) -> None:
+    mlx_notebook.exec_cmd(kf, ns, pod, container, f"mkdir -p {shlex.quote(str(Path(path).parent))}")
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(payload, tf, ensure_ascii=False, indent=2)
+        tmp = Path(tf.name)
+    try:
+        mlx_notebook.cp_to_pod(kf, ns, pod, container, tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_run_state(kf, ns, pod, container, state_dir: str) -> dict | None:
+    raw = remote_cat(kf, ns, pod, container, f"{state_dir}/{RUN_STATE_NAME}")
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def run_state_matches(stored: dict | None, manifest: dict, dataset_revision: str | None = None) -> bool:
+    if not stored:
+        return False
+    sm = stored.get("manifest") if isinstance(stored.get("manifest"), dict) else stored
+    if not manifests_match(sm, manifest):
+        return False
+    if dataset_revision is not None and stored.get("dataset_revision") != dataset_revision:
+        return False
+    return True
+
+
 def resolve_version(model_repo: str, wanted: int) -> int:
     if wanted and wanted > 0:
         return wanted
     api = HfApi(token=env("HF_MODEL_TOKEN"))
     repo = parse_hf_repo(model_repo, "model")
-    tags = api.list_repo_refs(repo, repo_type="model").tags or []
-    nums = [int(t.name[1:]) for t in tags if t.name.startswith("v") and t.name[1:].isdigit()]
+    tags = hf_version_tags(api, repo, "model")
+    nums = list(tags.keys())
     return (max(nums) + 1) if nums else 1
 
 
 def cmd_preflight(args) -> None:
-    kf = write_kubeconfig_file()
+    write_kubeconfig_file()
     ns, nb, _, _, _ = mlx_cfg(args)
     pod = mlx_notebook.check_kube_access(kubeconfig(), ns, nb)
     print(f"mlxp notebook pod: {pod}")
@@ -108,38 +224,44 @@ def write_kubeconfig_file() -> Path:
     return mlx_notebook.write_kubeconfig(kubeconfig())
 
 
-def resolve_label_source(url: str, auth: str) -> tuple[str, str]:
-    expanded, forced_auth = expand_roboflow_url(url, os.environ.get("LABEL_SOURCE_TOKEN", ""))
-    if forced_auth:
-        return expanded, forced_auth
-    return url.strip(), auth
-
-
 def cmd_ingest(args) -> None:
     version = int(args.version)
     try:
         label_url, label_auth = resolve_label_source(args.label_source, args.label_source_auth)
     except RoboflowSourceError as exc:
         fail(str(exc))
-    delegate_steps(
-        "ingest",
-        [
-            "--label-source",
-            label_url,
-            "--label-source-auth",
-            label_auth,
-            "--hf-dataset-repo",
-            args.hf_dataset_repo,
-            "--project",
-            args.project,
-            "--version",
-            str(version),
-            "--dataset-revision-out",
-            args.dataset_revision_path,
-            "--dataset-summary-out",
-            args.dataset_summary_path,
-        ],
-    )
+
+    manifest = make_manifest(args, label_url, label_auth)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(manifest, tf, ensure_ascii=False, indent=2)
+        manifest_path = Path(tf.name)
+
+    try:
+        delegate_steps(
+            "ingest",
+            [
+                "--label-source",
+                label_url,
+                "--label-source-auth",
+                label_auth,
+                "--hf-dataset-repo",
+                args.hf_dataset_repo,
+                "--project",
+                args.project,
+                "--version",
+                str(version),
+                "--dataset-revision-out",
+                args.dataset_revision_path,
+                "--dataset-summary-out",
+                args.dataset_summary_path,
+                "--run-manifest-json",
+                str(manifest_path),
+                "--run-manifest-digest",
+                manifest["digest"],
+            ],
+        )
+    finally:
+        manifest_path.unlink(missing_ok=True)
 
 
 def cmd_mlx_sync(args) -> None:
@@ -153,6 +275,18 @@ def cmd_mlx_sync(args) -> None:
     revision = args.dataset_revision.strip()
     if not revision:
         fail("dataset_revision is required")
+
+    label_url, label_auth = resolve_label_source(args.label_source, args.label_source_auth)
+    manifest = make_manifest(args, label_url, label_auth)
+    state_dir = paths["state"]
+    stored = read_run_state(kf, ns, pod, container, state_dir)
+    if (
+        run_state_matches(stored, manifest, dataset_revision=revision)
+        and remote_test(kf, ns, pod, container, f"{paths['dataset']}/data.yaml")
+    ):
+        print(f"[mlx_sync] skip: dataset already at {paths['dataset']} for revision {revision[:8]}")
+        Path(args.remote_dataset_dir_path).write_text(paths["dataset"], encoding="utf-8")
+        return
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -181,8 +315,31 @@ def cmd_mlx_sync(args) -> None:
             f"mv {q(paths['dataset'])}.incoming {q(paths['dataset'])}",
             timeout_sec=3600,
         )
+
+    mlx_notebook.exec_cmd(kf, ns, pod, container, f"mkdir -p {shlex.quote(state_dir)}")
+    write_remote_json(
+        kf,
+        ns,
+        pod,
+        container,
+        f"{state_dir}/{RUN_STATE_NAME}",
+        {"manifest": manifest, "dataset_revision": revision, "train_completed": False},
+    )
     Path(args.remote_dataset_dir_path).write_text(paths["dataset"], encoding="utf-8")
     print(paths["dataset"])
+
+
+def training_already_done(kf, ns, pod, container, paths: dict) -> bool:
+    state = paths["state"]
+    exit_raw = remote_cat(kf, ns, pod, container, f"{state}/exit_code")
+    if exit_raw is None:
+        return False
+    try:
+        if int(exit_raw.strip()) != 0:
+            return False
+    except ValueError:
+        return False
+    return remote_test(kf, ns, pod, container, paths["best"])
 
 
 def cmd_mlx_train(args) -> None:
@@ -192,7 +349,27 @@ def cmd_mlx_train(args) -> None:
     pod = mlx_notebook.resolve_pod_name(api, ns, nb)
     paths = layout(work, args.project, args.version)
     state = paths["state"]
-    params = json.loads(args.train_params)
+    revision = (args.dataset_revision or "").strip()
+    if not revision:
+        fail("dataset_revision is required")
+
+    label_url, label_auth = resolve_label_source(args.label_source, args.label_source_auth)
+    manifest = make_manifest(args, label_url, label_auth)
+    stored = read_run_state(kf, ns, pod, container, state)
+    if (
+        run_state_matches(stored, manifest, dataset_revision=revision)
+        and stored
+        and stored.get("train_completed")
+        and training_already_done(kf, ns, pod, container, paths)
+    ):
+        print(f"[mlx_train] skip: same inputs and successful training for v{args.version}")
+        q = shlex.quote
+        r2 = mlx_notebook.exec_cmd(kf, ns, pod, container, f"cat {q(state)}/metrics.json", check=False)
+        Path(args.metrics_path).write_text(r2.stdout or "{}", encoding="utf-8")
+        Path(args.remote_run_dir_path).write_text(paths["run"], encoding="utf-8")
+        return
+
+    params = training_payload(args.train_params)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
         json.dump(params, tf)
         params_path = Path(tf.name)
@@ -211,6 +388,7 @@ def cmd_mlx_train(args) -> None:
 STATE={q(state)}
 cd "$STATE" || exit 92
 echo $$ > "$STATE/pid"
+rm -f "$STATE/exit_code"
 finish() {{ echo "$1" > "$STATE/exit_code.tmp" && mv "$STATE/exit_code.tmp" "$STATE/exit_code"; exit "$1"; }}
 trap 'finish 143' TERM INT
 export PYTHON_BIN={q(py)} ULTRALYTICS_VERSION={q(uver)} VENV_DIR={q(venv)}
@@ -253,6 +431,14 @@ finish "$?"
     metrics_path = Path(args.metrics_path)
     r2 = mlx_notebook.exec_cmd(kf, ns, pod, container, f"cat {q(state)}/metrics.json")
     metrics_path.write_text(r2.stdout or "{}", encoding="utf-8")
+    write_remote_json(
+        kf,
+        ns,
+        pod,
+        container,
+        f"{state}/{RUN_STATE_NAME}",
+        {"manifest": manifest, "dataset_revision": revision, "train_completed": True},
+    )
     Path(args.remote_run_dir_path).write_text(paths["run"], encoding="utf-8")
 
 
@@ -263,32 +449,54 @@ def cmd_publish(args) -> None:
     pod = mlx_notebook.resolve_pod_name(api, ns, nb)
     paths = layout(work, args.project, args.version)
     best_remote = paths["best"]
+
+    label_url, label_auth = resolve_label_source(args.label_source, args.label_source_auth)
+    manifest = make_manifest(args, label_url, label_auth)
+    digest = manifest["digest"]
+
+    hf = HfApi(token=env("HF_MODEL_TOKEN"))
+    repo_id = parse_hf_repo(args.hf_model_repo, "model")
+    tag = f"v{args.version}"
+    model_tags = hf_version_tags(hf, repo_id, "model")
+    if args.version in model_tags:
+        run_record = hf_read_json(repo_id, "model", tag, "training/run.json", env("HF_MODEL_TOKEN"))
+        if run_record and run_record.get("manifest_digest") == digest:
+            revision = model_tags[args.version]
+            print(f"[publish] skip: model {tag} already published with identical inputs ({revision[:8]})")
+            Path(args.model_revision_path).write_text(revision, encoding="utf-8")
+            Path(args.model_url_path).write_text(f"https://huggingface.co/{repo_id}/tree/{tag}", encoding="utf-8")
+            return
+        fail(f"model tag {tag} already exists with different inputs; bump version")
+
     with tempfile.TemporaryDirectory() as tmp:
         local_best = Path(tmp) / "best.pt"
         mlx_notebook.cp_from_pod(kf, ns, pod, container, best_remote, local_best)
         if not local_best.is_file() or local_best.stat().st_size == 0:
             fail(f"missing {best_remote}")
 
-        hf = HfApi(token=env("HF_MODEL_TOKEN"))
-        repo_id = args.hf_model_repo
-        tag = f"v{args.version}"
-        refs = hf.list_repo_refs(repo_id, repo_type="model")
-        if any(t.name == tag for t in refs.tags):
-            fail(f"model tag {tag} already exists; bump version")
-        # reuse steps publish folder layout via delegate with env MLX_PUBLISH_LOCAL_WEIGHTS? skip
         out = Path(tmp) / "publish"
         out.mkdir()
         shutil.copy(local_best, out / args.path_in_repo)
         metrics = json.loads(Path(args.metrics_path).read_text(encoding="utf-8"))
         (out / "training").mkdir(exist_ok=True)
+        dataset_repo = parse_hf_repo(args.hf_dataset_repo, "dataset")
+        revision_ds = (args.dataset_revision or "").strip()
         (out / "training" / "run.json").write_text(
             json.dumps(
                 {
-                    "pipeline": "yolo-label-train-publish-mlx",
+                    "pipeline": PIPELINE_NAME,
+                    "manifest_digest": digest,
                     "version": args.version,
                     "project": args.project,
                     "weights": args.path_in_repo,
                     "metrics": metrics.get("metrics"),
+                    "dataset": {
+                        "repo": dataset_repo,
+                        "revision": revision_ds,
+                        "url": f"https://huggingface.co/datasets/{dataset_repo}/tree/{revision_ds}"
+                        if revision_ds
+                        else None,
+                    },
                 },
                 indent=2,
             ),
@@ -297,8 +505,19 @@ def cmd_publish(args) -> None:
         hf.create_repo(repo_id, repo_type="model", exist_ok=True, private=args.hf_model_private)
         info = hf.upload_folder(repo_id=repo_id, repo_type="model", folder_path=str(out))
         hf.create_tag(repo_id, tag=tag, repo_type="model")
-        Path(args.model_revision_path).write_text(info.commit_id or "", encoding="utf-8")
-        Path(args.model_url_path).write_text(f"https://huggingface.co/{repo_id}", encoding="utf-8")
+        commit_id = getattr(info, "oid", None) or info.commit_id or ""
+        Path(args.model_revision_path).write_text(commit_id, encoding="utf-8")
+        Path(args.model_url_path).write_text(f"https://huggingface.co/{repo_id}/tree/{tag}", encoding="utf-8")
+
+
+def manifest_cli(sp) -> None:
+    sp.add_argument("--label-source", default="")
+    sp.add_argument("--label-source-auth", default="")
+    sp.add_argument("--hf-dataset-repo", default="")
+    sp.add_argument("--hf-model-repo", default="")
+    sp.add_argument("--hf-model-private", type=lambda x: str(x).lower() in ("1", "true", "yes"), default=False)
+    sp.add_argument("--path-in-repo", default="best.pt")
+    sp.add_argument("--train-params", default="{}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -319,8 +538,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("preflight")
     mlx_args(sp)
-    sp.add_argument("--label-source")
-    sp.add_argument("--label-source-auth")
+    sp.add_argument("--label-source", default="")
+    sp.add_argument("--label-source-auth", default="")
     sp.add_argument("--hf-dataset-repo")
     sp.add_argument("--hf-model-repo")
     sp.add_argument("--version-out-path")
@@ -328,32 +547,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("ingest")
     mlx_args(sp)
-    sp.add_argument("--label-source")
-    sp.add_argument("--label-source-auth")
-    sp.add_argument("--hf-dataset-repo")
+    manifest_cli(sp)
     sp.add_argument("--dataset-revision-out")
     sp.add_argument("--dataset-summary-out")
     sp.set_defaults(func=cmd_ingest)
 
     sp = sub.add_parser("mlx_sync")
     mlx_args(sp)
-    sp.add_argument("--hf-dataset-repo")
+    manifest_cli(sp)
     sp.add_argument("--dataset-revision")
     sp.add_argument("--remote-dataset-dir-path")
     sp.set_defaults(func=cmd_mlx_sync)
 
     sp = sub.add_parser("mlx_train")
     mlx_args(sp)
-    sp.add_argument("--train-params")
+    manifest_cli(sp)
+    sp.add_argument("--dataset-revision", default="")
     sp.add_argument("--metrics-path")
     sp.add_argument("--remote-run-dir-path")
     sp.set_defaults(func=cmd_mlx_train)
 
     sp = sub.add_parser("publish")
     mlx_args(sp)
-    sp.add_argument("--hf-model-repo")
-    sp.add_argument("--hf-model-private", type=lambda x: str(x).lower() in ("1", "true", "yes"))
-    sp.add_argument("--path-in-repo", default="best.pt")
+    manifest_cli(sp)
+    sp.add_argument("--dataset-revision", default="")
     sp.add_argument("--metrics-path")
     sp.add_argument("--model-revision-path")
     sp.add_argument("--model-url-path")

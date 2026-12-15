@@ -17,6 +17,7 @@ EMBEDDED_FILES = (
     "mlx_steps.py",
     "mlx_notebook.py",
     "roboflow_source.py",
+    "pipeline_manifest.py",
     "remote/train.py",
     "remote/setup_env.sh",
 )
@@ -92,6 +93,14 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
     import json
 
     train_json = json.dumps(train_payload)
+    ls = cfg["label_source"]
+    hf_m = cfg["hf_model"]
+    manifest_flags = (
+        f"--label-source {ls['url']} --label-source-auth {ls['auth']} "
+        f"--hf-dataset-repo {cfg['hf_dataset']['url']} --hf-model-repo {hf_m['url']} "
+        f"--hf-model-private {str(hf_m['private']).lower()} --path-in-repo {hf_m['path_in_repo']} "
+        f"--train-params '{train_json}'"
+    )
 
     @dsl.container_component
     def preflight(
@@ -130,8 +139,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
             "ingest "
             f"--mlxp-namespace {mlx['namespace']} --mlxp-notebook {mlx['notebook']} "
             f"--mlxp-work-dir {mlx['work_dir']} "
-            f"--label-source {label_source_url} --label-source-auth {label_source_auth} "
-            f"--hf-dataset-repo {hf_dataset_repo_url} --project {project} --version {version} "
+            f"{manifest_flags} --project {project} --version {version} "
             f"--dataset-revision-out {dataset_revision} --dataset-summary-out {dataset_summary}",
         )
         return dsl.ContainerSpec(image=base, command=["sh", "-c", script, blob])
@@ -149,7 +157,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
             "mlx_sync "
             f"--mlxp-namespace {mlx['namespace']} --mlxp-notebook {mlx['notebook']} "
             f"--mlxp-work-dir {mlx['work_dir']} --mlxp-container {mlx.get('container', '')} "
-            f"--hf-dataset-repo {hf_dataset_repo_url} --project {project} --version {version} "
+            f"{manifest_flags} --project {project} --version {version} "
             f"--dataset-revision {dataset_revision} --remote-dataset-dir-path {remote_dataset_dir}",
         )
         return dsl.ContainerSpec(image=base, command=["sh", "-c", script, blob])
@@ -158,6 +166,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
     def mlx_train(
         project: str,
         version: int,
+        dataset_revision: str,
         metrics: dsl.OutputPath(str),
         remote_run_dir: dsl.OutputPath(str),
     ):
@@ -168,7 +177,8 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
             f"--mlxp-work-dir {mlx['work_dir']} --mlxp-container {mlx.get('container', '')} "
             f"--mlxp-python-bin {mlx['python_bin']} --mlxp-ultralytics-version {mlx['ultralytics_version']} "
             f"--mlxp-timeout-hours {mlx['timeout_hours']} --mlxp-poll-seconds {mlx['poll_seconds']} "
-            f"--project {project} --version {version} --train-params '{train_json}' "
+            f"{manifest_flags} --project {project} --version {version} "
+            f"--dataset-revision {dataset_revision} "
             f"--metrics-path {metrics} --remote-run-dir-path {remote_run_dir}",
         )
         return dsl.ContainerSpec(image=base, command=["sh", "-c", script, blob])
@@ -180,6 +190,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
         hf_model_repo_url: str,
         hf_model_private: bool,
         path_in_repo: str,
+        dataset_revision: str,
         metrics: str,
         model_revision: dsl.OutputPath(str),
         model_url: dsl.OutputPath(str),
@@ -189,8 +200,8 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
             "publish "
             f"--mlxp-namespace {mlx['namespace']} --mlxp-notebook {mlx['notebook']} "
             f"--mlxp-work-dir {mlx['work_dir']} --mlxp-container {mlx.get('container', '')} "
-            f"--project {project} --version {version} --hf-model-repo {hf_model_repo_url} "
-            f"--hf-model-private {str(hf_model_private).lower()} --path-in-repo {path_in_repo} "
+            f"{manifest_flags} --project {project} --version {version} "
+            f"--dataset-revision {dataset_revision} "
             f"--metrics-path {metrics} --model-revision-path {model_revision} --model-url-path {model_url}",
         )
         return dsl.ContainerSpec(image=base, command=["sh", "-c", script, blob])
@@ -235,7 +246,11 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
         configure(syn, cfg, ("hf_dataset", "mlx"))
         syn.after(ing)
 
-        trn = mlx_train(project=project, version=pf.outputs["resolved_version"])
+        trn = mlx_train(
+            project=project,
+            version=pf.outputs["resolved_version"],
+            dataset_revision=ing.outputs["dataset_revision"],
+        )
         configure(trn, cfg, ("mlx",))
         trn.after(syn)
 
@@ -245,6 +260,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
             hf_model_repo_url=hf_model_repo_url,
             hf_model_private=hf_model_private,
             path_in_repo=path_in_repo,
+            dataset_revision=ing.outputs["dataset_revision"],
             metrics=trn.outputs["metrics"],
         )
         configure(pub, cfg, ("hf_model", "mlx"))
