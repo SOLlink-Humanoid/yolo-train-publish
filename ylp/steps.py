@@ -42,12 +42,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from pipeline_manifest import manifest_digest, manifests_match
+    from ylp.pipeline_manifest import manifest_digest, manifests_match
 except ImportError:
-    from .pipeline_manifest import manifest_digest, manifests_match
+    from ylp.pipeline_manifest import manifest_digest, manifests_match
 
 PIPELINE_NAME = "yolo-label-train-publish"
-RESOURCE_DIR = Path(__file__).resolve().parent / "remote"
+from ylp.paths import REMOTE_DIR as RESOURCE_DIR
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 DATA_YAML_NAMES = ("data.yaml", "data.yml", "dataset.yaml", "dataset.yml")
 JUNK_FILES = {".DS_Store", "Thumbs.db"}

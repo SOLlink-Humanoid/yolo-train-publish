@@ -4,8 +4,6 @@
 Delegates ingest to steps.py. Replaces SSH sync/train/publish.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -20,11 +18,12 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-import mlx_notebook
-from pipeline_manifest import build_run_manifest, manifests_match
-from roboflow_source import RoboflowSourceError, expand_roboflow_url
+from ylp.mlx import mlx_notebook
+from ylp.pipeline_manifest import build_run_manifest, manifests_match
+from ylp.roboflow_source import RoboflowSourceError, expand_roboflow_url
 
-ROOT = Path(__file__).resolve().parent
+from ylp.paths import REPO_ROOT, REMOTE_DIR, STEPS_PY
+
 PIPELINE_NAME = "yolo-label-train-publish-mlx"
 RUN_STATE_NAME = "run_state.json"
 
@@ -70,7 +69,7 @@ def layout(work: str, project: str, version: int) -> dict[str, str]:
 
 
 def delegate_steps(step: str, argv: list[str]) -> None:
-    steps = ROOT / "steps.py"
+    steps = STEPS_PY
     if not steps.is_file():
         fail(f"{steps} not found")
     subprocess.check_call([sys.executable, "-u", str(steps), step, *argv])
@@ -375,7 +374,7 @@ def cmd_mlx_train(args) -> None:
         params_path = Path(tf.name)
 
     for name in ("train.py", "setup_env.sh"):
-        src = ROOT / "remote" / name
+        src = REMOTE_DIR / name
         mlx_notebook.exec_cmd(kf, ns, pod, container, f"mkdir -p {shlex.quote(state)}")
         mlx_notebook.cp_to_pod(kf, ns, pod, container, src, f"{state}/{name}")
     mlx_notebook.cp_to_pod(kf, ns, pod, container, params_path, f"{state}/params.json")

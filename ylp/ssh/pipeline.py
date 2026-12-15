@@ -22,9 +22,11 @@ from pathlib import Path
 
 from kfp import compiler, dsl, kubernetes
 
-ROOT = Path(__file__).resolve().parent
+from ylp.paths import REPO_ROOT
+
+ROOT = REPO_ROOT
 PIPELINE_NAME = "yolo-label-train-publish"
-EMBEDDED_FILES = ("steps.py", "remote/train.py", "remote/setup_env.sh")
+EMBEDDED_FILES = ("ylp/steps.py", "remote/train.py", "remote/setup_env.sh")
 # The Kubeflow Pipelines 2.2.0 backend keeps every step's command in the Argo Workflow's
 # annotations, and Kubernetes caps all annotations of an object at 256 KiB in total.
 # The code is therefore embedded as one base64 tar.gz per step, and the size is checked.

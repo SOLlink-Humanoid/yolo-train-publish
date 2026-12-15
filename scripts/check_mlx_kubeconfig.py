@@ -34,7 +34,7 @@ def jwt_times(token: str) -> tuple[int | None, int | None]:
 
 
 def main() -> None:
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "local" / "omni_kubeconfig.yaml"
     if not path.is_file():
         sys.exit(f"error: not found: {path}")

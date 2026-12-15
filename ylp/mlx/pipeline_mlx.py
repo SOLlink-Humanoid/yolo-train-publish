@@ -9,15 +9,16 @@ from pathlib import Path
 from kfp import dsl
 from kfp.kubernetes import use_secret_as_env
 
-ROOT = Path(__file__).resolve().parent
-EMBEDDED_FILES = (
-    "steps.py",
-    "mlx_steps.py",
-    "mlx_notebook.py",
-    "roboflow_source.py",
-    "pipeline_manifest.py",
-    "remote/train.py",
-    "remote/setup_env.sh",
+from ylp.paths import REPO_ROOT
+
+EMBEDDED_FILES: tuple[tuple[str, str], ...] = (
+    ("ylp/steps.py", "steps.py"),
+    ("ylp/mlx/mlx_steps.py", "mlx_steps.py"),
+    ("ylp/mlx/mlx_notebook.py", "mlx_notebook.py"),
+    ("ylp/roboflow_source.py", "roboflow_source.py"),
+    ("ylp/pipeline_manifest.py", "pipeline_manifest.py"),
+    ("remote/train.py", "remote/train.py"),
+    ("remote/setup_env.sh", "remote/setup_env.sh"),
 )
 MAX_EMBEDDED_BYTES_PER_STEP = 55_000
 
@@ -41,8 +42,8 @@ fi
 def embedded_code() -> str:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in EMBEDDED_FILES:
-            tar.add(ROOT / name, arcname=name)
+        for relpath, arcname in EMBEDDED_FILES:
+            tar.add(REPO_ROOT / relpath, arcname=arcname)
     raw = buf.getvalue()
     if len(raw) > MAX_EMBEDDED_BYTES_PER_STEP:
         raise RuntimeError(f"embedded bundle too large ({len(raw)} bytes)")

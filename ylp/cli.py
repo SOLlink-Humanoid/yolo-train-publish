@@ -15,11 +15,13 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent
-LOCAL_DIR = ROOT / "local"
+from ylp.paths import BUILD_DIR, LOCAL_DIR, REPO_ROOT
+
+ROOT = REPO_ROOT
+# LOCAL_DIR from ylp.paths
 DEFAULT_CONFIG = LOCAL_DIR / "config.yaml"
 DEFAULT_CREDENTIALS = LOCAL_DIR / "credentials.yaml"
-PACKAGE_PATH = ROOT / "build" / "yolo-label-train-publish.yaml"
+PACKAGE_PATH = BUILD_DIR / "yolo-label-train-publish.yaml"
 
 # config.yaml keys that every run needs; they may be left empty here and filled in the Kubeflow UI instead.
 RUN_PARAMETERS = [
