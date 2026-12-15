@@ -1,7 +1,5 @@
 """KFP v2 pipeline: Roboflow→HF → MLXP notebook (kubeconfig) → HF model."""
 
-from __future__ import annotations
-
 import base64
 import gzip
 import io
@@ -130,7 +128,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
         label_source_auth: str,
         hf_dataset_repo_url: str,
         project: str,
-        version: int,
+        version: str,
         dataset_revision: dsl.OutputPath(str),
         dataset_summary: dsl.OutputPath(str),
     ):
@@ -148,7 +146,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
     def mlx_sync(
         hf_dataset_repo_url: str,
         project: str,
-        version: int,
+        version: str,
         dataset_revision: str,
         remote_dataset_dir: dsl.OutputPath(str),
     ):
@@ -165,7 +163,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
     @dsl.container_component
     def mlx_train(
         project: str,
-        version: int,
+        version: str,
         dataset_revision: str,
         metrics: dsl.OutputPath(str),
         remote_run_dir: dsl.OutputPath(str),
@@ -186,7 +184,7 @@ def build_pipeline(cfg: dict) -> dsl.pipeline:
     @dsl.container_component
     def publish(
         project: str,
-        version: int,
+        version: str,
         hf_model_repo_url: str,
         hf_model_private: bool,
         path_in_repo: str,
