@@ -1,110 +1,73 @@
-# yolo-label-train-publish 파이프라인 설정
-#
-#   라벨 URL → HF 데이터셋 저장소 → GPU 서버 → 학습 → HF 모델 저장소(새 버전)
-#
-#   cp local/config.example.yaml local/config.yaml   (config.yaml 은 .gitignore 대상)
-#
-# 여기 적은 값은 파이프라인의 "기본값"으로 컴파일되며, Kubeflow UI 의 Create run
-# 화면에서 실행할 때마다 바꿀 수 있습니다 (1~5번, project, version).
-# 토큰/비밀번호/SSH 키는 config 가 아니라 local/credentials.yaml 에 적습니다.
+# MLXP 전용 파이프라인 예시 (자세한 값은 config.example 과 동일 구조)
+# cp local/config.example.yaml local/config.yaml
 
 pipeline:
-  # GPU 서버의 <작업폴더>/<project>/ 아래에 데이터와 결과가 쌓입니다 (기존 train.py 의 --project).
-  # 예: my-project
-  project: ""
-  # 0 = 자동 (HF 모델 저장소의 v<N> 태그 중 가장 큰 번호 + 1). 직접 지정하려면 1 이상.
+  project: my-project
   version: 0
 
-# ── 1. 라벨링 데이터가 있는 저장소 URL ──────────────────────────────────────────
 label_source:
-  # YOLO 형식(data.yaml + images/labels)의 zip / tar(.gz) 를 내려주는 http(s) 주소,
-  # 또는 Hugging Face 데이터셋 주소(https://huggingface.co/datasets/<owner>/<name>).
-  #   Roboflow  : Download Dataset → "Show download code" → Raw URL 의 ?key= 앞부분
-  #               (https://app.roboflow.com/ds/XXXX) + auth: "query:key"
-  #   GitHub    : https://api.github.com/repos/<owner>/<repo>/zipball/<branch> + auth: bearer
-  #   S3 등     : presigned URL + auth: none
-  url: ""
-  # local/credentials.yaml 의 label_source.token 을 보내는 방식
-  #   none | bearer | basic | header:<헤더이름> | query:<파라미터이름>
-  auth: bearer
+  # Roboflow (권장): roboflow://<워크스페이스>/<프로젝트>/<버전|latest>
+  #   예: roboflow://my-team/industrial-boxes/12
+  #       roboflow://my-team/industrial-boxes/latest
+  # API 키는 local/credentials.yaml 의 label_source.token (Roboflow Private API Key)
+  # 또는 예전 방식: app.roboflow.com/ds/... Raw URL + auth: query:key
+  url: roboflow://<workspace>/<project>/latest
+  auth: none
 
-# ── 2. 라벨링 데이터를 업로드할 Hugging Face 데이터셋 저장소 URL ─────────────────
 hf_dataset:
-  # 예: https://huggingface.co/datasets/<org>/<dataset-name>
-  url: ""
-  # 저장소가 없어서 새로 만들 때만 적용됩니다 (이미 있으면 공개 설정을 바꾸지 않음).
-  private: true
+  url: https://huggingface.co/datasets/<org>/<dataset-name>
+  private: false
 
-# ── 3. 학습을 돌릴 GPU 서버 URL ───────────────────────────────────────────────
-gpu_server:
-  # ssh://<user>@<host>[:<port>]/<작업 폴더 절대경로>
-  #   예: ssh://ubuntu@xxx.xxx.xxx.xxx/home/ubuntu/yolo-train
-  #   경로를 생략하면 ~/yolo-label-train-publish 를 씁니다.
-  url: ""
-  # GPU 서버가 bastion 뒤에 있으면: ssh://xxx-user@xxx.xxx.xxx.xxx
-  jump_url: ""
-  # 가상환경(<작업 폴더>/.venv)을 만들 때 쓸 서버의 파이썬
+hf_model:
+  url: https://huggingface.co/<org>/<model-name>
+  private: false
+  path_in_repo: best.pt
+
+mlxp:
+  namespace: kubeflow
+  notebook: my-notebook
+  work_dir: /home/user/work
+  container: ""
   python_bin: python3
   ultralytics_version: "8.4.33"
-  # 이 시간을 넘기면 학습을 중단하고 실패 처리합니다.
   timeout_hours: 48
-  # 학습 로그/상태를 확인하는 주기(초)
   poll_seconds: 30
 
-# ── 4. 증강이나 학습에 필요한 파라미터 ─────────────────────────────────────────
-# train / augment 의 키는 그대로 ultralytics model.train() 인자로 전달됩니다.
-# (필요한 인자를 자유롭게 추가/삭제할 수 있습니다: patience, optimizer, lr0, close_mosaic ...)
 training:
-  # 시작 가중치. ultralytics 가 자동으로 내려받는 이름(yolo11n.pt, yolo11s.pt ...)
   base_model: yolo11n.pt
   train:
     epochs: 100
-    batch: 96               # GPU 메모리에 맞춰 조절
-    workers: 8
+    batch: 32
+    workers: 4
     imgsz: 640
-    device: 0               # GPU 번호. 여러 장이면 "0,1", GPU 없이 시험하려면 cpu
+    device: 0
     save: true
-    cache: false            # 메모리 과점유를 방지
+    cache: false
     plots: true
     amp: true
   augment:
-    degrees: 15.0           # ±15도 범위 내 무작위 회전 (박스가 비스듬히 놓인 상황 대비)
-    translate: 0.1          # 이미지 가로/세로 이동 (박스가 구석에 잘려 보이는 상황 대비)
-    scale: 0.5              # 0.5 ~ 1.5배 크기 무작위 조절 (로봇 팔이 다가갈 때 거리감 변화 적응)
-    shear: 2.0              # 전단 변형 (카메라 렌즈 굴곡 및 사선 왜곡 보정)
+    degrees: 15.0
+    translate: 0.1
+    scale: 0.5
+    shear: 2.0
     perspective: 0.0
     flipud: 0.0
-    fliplr: 0.5             # 좌우 반전 (50% 확률)
+    fliplr: 0.5
     bgr: 0.0
-    hsv_h: 0.015            # 색상(Hue) 미세 변화
-    hsv_s: 0.7              # 채도(Saturation) 변화 (조명에 따른 색 바램 대응)
-    hsv_v: 0.4              # 명도(Value) 변화 (어두운 구석 감지 대응)
-    mosaic: 1.0             # 4장의 사진을 무작위 병합
+    hsv_h: 0.015
+    hsv_s: 0.7
+    hsv_v: 0.4
+    mosaic: 1.0
 
-# ── 5. best.pt 를 업로드할 Hugging Face 모델 저장소 URL ───────────────────────
-hf_model:
-  # 예: https://huggingface.co/<org>/<model-name>
-  url: ""
-  # 저장소가 없어서 새로 만들 때만 적용됩니다.
-  private: true
-  # 저장소 안에서 가중치 파일의 경로
-  path_in_repo: best.pt
-
-# ── Kubeflow 실행 환경 ───────────────────────────────────────────────────────
 kubeflow:
   namespace: kubeflow
-  # local/credentials.yaml 내용이 올라갈 Kubernetes Secret 이름
   credentials_secret: yolo-label-train-publish-credentials
-  # 각 단계가 실행될 컨테이너 이미지 (python3 + pip 만 있으면 됩니다)
-  # 예: xxx.xxx.xxx.xxx/xxx/notebook/python:3.11-slim
   base_image: python:3.11-slim
   pip_packages:
     - huggingface_hub==2.4.0
-    - paramiko==5.1.0
     - PyYAML
-  # 단계별 파드 자원 (학습은 GPU 서버에서 돌기 때문에 GPU 는 필요 없습니다)
+    - kubernetes
   cpu: "2"
   memory: 4Gi
-  # `cli.py submit` 전용: Kubeflow Pipelines API 주소 (예: https://xxx.xxx.xxx.xxx/pipeline)
   host: ""
-  experiment: yolo-label-train-publish
+  experiment: yolo-label-train-publish-mlx

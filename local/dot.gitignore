@@ -1,5 +1,6 @@
 local/config.yaml
 local/credentials.yaml
+local/*_kubeconfig.yaml
 config.yaml
 credentials.yaml
 .venv/
