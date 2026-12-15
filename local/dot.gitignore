@@ -5,6 +5,7 @@ local/.mlx-kubectl.kubeconfig.yaml
 config.yaml
 credentials.yaml
 .venv/
+venv/
 build/
 __pycache__/
 *.pyc
