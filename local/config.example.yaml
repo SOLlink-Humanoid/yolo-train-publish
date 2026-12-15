@@ -60,11 +60,12 @@ training:
     mosaic: 1.0
 
 kubeflow:
+  # 파이프라인 run·Secret 네임스페이스 (mlxp.namespace 와 같을 수 있음, 예: p-omni)
   namespace: kubeflow
   credentials_secret: yolo-label-train-publish-credentials
   base_image: python:3.11-slim
   pip_packages:
-    - huggingface_hub==2.4.0
+    - huggingface_hub>=0.26.0,<1
     - PyYAML
     - kubernetes
   cpu: "2"
