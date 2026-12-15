@@ -5,9 +5,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from ylp.cli import LOCAL_DIR, load_yaml, strip_unsupported_platform_fields
-from ylp.mlx.pipeline_mlx import compile_pipeline
-from ylp.paths import BUILD_DIR
+from yolo_pipeline.cli import LOCAL_DIR, load_yaml, strip_unsupported_platform_fields
+from yolo_pipeline.mlx.pipeline_mlx import compile_pipeline
+from yolo_pipeline.paths import BUILD_DIR
 
 PACKAGE = BUILD_DIR / "yolo-label-train-publish-mlx.yaml"
 

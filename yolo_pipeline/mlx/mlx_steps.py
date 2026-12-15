@@ -18,11 +18,11 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-from ylp.mlx import mlx_notebook
-from ylp.pipeline_manifest import build_run_manifest, manifests_match
-from ylp.roboflow_source import RoboflowSourceError, expand_roboflow_url
+from yolo_pipeline.mlx import mlx_notebook
+from yolo_pipeline.pipeline_manifest import build_run_manifest, manifests_match
+from yolo_pipeline.roboflow_source import RoboflowSourceError, expand_roboflow_url
 
-from ylp.paths import REPO_ROOT, REMOTE_DIR, STEPS_PY
+from yolo_pipeline.paths import REPO_ROOT, REMOTE_DIR, STEPS_PY
 
 PIPELINE_NAME = "yolo-label-train-publish-mlx"
 RUN_STATE_NAME = "run_state.json"

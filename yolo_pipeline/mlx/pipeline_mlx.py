@@ -9,14 +9,14 @@ from pathlib import Path
 from kfp import dsl
 from kfp.kubernetes import use_secret_as_env
 
-from ylp.paths import REPO_ROOT
+from yolo_pipeline.paths import REPO_ROOT
 
 EMBEDDED_FILES: tuple[tuple[str, str], ...] = (
-    ("ylp/steps.py", "steps.py"),
-    ("ylp/mlx/mlx_steps.py", "mlx_steps.py"),
-    ("ylp/mlx/mlx_notebook.py", "mlx_notebook.py"),
-    ("ylp/roboflow_source.py", "roboflow_source.py"),
-    ("ylp/pipeline_manifest.py", "pipeline_manifest.py"),
+    ("yolo_pipeline/steps.py", "steps.py"),
+    ("yolo_pipeline/mlx/mlx_steps.py", "mlx_steps.py"),
+    ("yolo_pipeline/mlx/mlx_notebook.py", "mlx_notebook.py"),
+    ("yolo_pipeline/roboflow_source.py", "roboflow_source.py"),
+    ("yolo_pipeline/pipeline_manifest.py", "pipeline_manifest.py"),
     ("remote/train.py", "remote/train.py"),
     ("remote/setup_env.sh", "remote/setup_env.sh"),
 )

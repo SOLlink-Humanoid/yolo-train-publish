@@ -15,10 +15,10 @@ from pathlib import Path
 
 import yaml
 
-from ylp.paths import BUILD_DIR, LOCAL_DIR, REPO_ROOT
+from yolo_pipeline.paths import BUILD_DIR, LOCAL_DIR, REPO_ROOT
 
 ROOT = REPO_ROOT
-# LOCAL_DIR from ylp.paths
+# LOCAL_DIR from yolo_pipeline.paths
 DEFAULT_CONFIG = LOCAL_DIR / "config.yaml"
 DEFAULT_CREDENTIALS = LOCAL_DIR / "credentials.yaml"
 PACKAGE_PATH = BUILD_DIR / "yolo-label-train-publish.yaml"

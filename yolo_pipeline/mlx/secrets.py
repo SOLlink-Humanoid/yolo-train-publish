@@ -9,9 +9,9 @@ from pathlib import Path
 
 import yaml
 
-from ylp.mlx.pipeline_mlx import ALL_SECRET_KEYS, SECRET_GROUPS  # noqa: E402
-from ylp.cli import LOCAL_DIR, credential, load_yaml, read_key_file  # noqa: E402
-from ylp.mlx.compile import load_config_mlx  # noqa: E402
+from yolo_pipeline.mlx.pipeline_mlx import ALL_SECRET_KEYS, SECRET_GROUPS  # noqa: E402
+from yolo_pipeline.cli import LOCAL_DIR, credential, load_yaml, read_key_file  # noqa: E402
+from yolo_pipeline.mlx.compile import load_config_mlx  # noqa: E402
 
 
 def fail(msg: str) -> None:
