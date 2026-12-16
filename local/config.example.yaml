@@ -1,6 +1,7 @@
 # Roboflow → HF 데이터셋 → MLXP GPU pod 학습 → HF 모델
+# 전체 설치·실행 절차는 저장소 루트 README.md 를 따르세요.
 #   cp local/config.example.yaml local/config.yaml
-#   python cli_mlx.py check      # 설정·인증 점검 (업로드 없음)
+#   cp local/credentials.example.yaml local/credentials.yaml
 
 pipeline:
   project: my-project
