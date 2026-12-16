@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import urllib.parse
 from typing import Any
 
 MANIFEST_SCHEMA = 1
@@ -16,6 +17,21 @@ def canonical_dumps(obj: Any) -> str:
 def manifest_digest(manifest: dict[str, Any]) -> str:
     payload = {k: v for k, v in manifest.items() if k != "digest"}
     return hashlib.sha256(canonical_dumps(payload).encode()).hexdigest()
+
+
+def public_url(url: str) -> str:
+    """http(s) URL without query string, fragment or userinfo; other schemes are returned as is.
+
+    The manifest is uploaded to the dataset repo, so nothing that can carry a token may go in.
+    """
+    raw = (url or "").strip()
+    parts = urllib.parse.urlsplit(raw)
+    if parts.scheme.lower() not in ("http", "https"):
+        return raw
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def build_run_manifest(
@@ -37,7 +53,7 @@ def build_run_manifest(
         "pipeline": pipeline_name,
         "project": project,
         "version": int(version),
-        "label_source": {"url": label_source_url.strip(), "auth": (label_source_auth or "").strip()},
+        "label_source": {"url": public_url(label_source_url), "auth": (label_source_auth or "").strip()},
         "hf_dataset": {"repo": hf_dataset_repo.strip()},
         "hf_model": {
             "repo": hf_model_repo.strip(),
