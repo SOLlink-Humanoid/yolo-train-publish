@@ -246,6 +246,16 @@ def hf_version_tags(api, repo_id: str, repo_type: str) -> dict[int, str]:
     return tags
 
 
+def hf_tag_commit(api, repo_id: str, repo_type: str, version: int) -> str:
+    """Commit sha that the tag v<N> points at.
+
+    For a tag created with a message, hf_version_tags holds the id of the tag object, which is
+    not the commit the files were uploaded as. Resolving the tag by name always gives the commit,
+    so this is what gets passed on and compared between runs.
+    """
+    return api.repo_info(repo_id, repo_type=repo_type, revision=f"v{version}").sha
+
+
 def hf_check_token(label: str, token: str, repo_id: str, repo_type: str) -> None:
     api = hf_api(token)
     try:
@@ -872,7 +882,7 @@ def cmd_ingest(a) -> None:
     current_manifest, current_digest = current_run_manifest_from_args(a)
     tags = hf_version_tags(api, repo_id, "dataset")
     if version in tags:
-        revision = tags[version]
+        revision = hf_tag_commit(api, repo_id, "dataset", version)
         stored = hf_read_json_file(api, repo_id, "dataset", "ylp/run_manifest.json", revision, token)
         if stored and current_digest:
             current_compare = current_manifest or {"digest": current_digest, "schema": stored.get("schema", 1)}
@@ -954,12 +964,13 @@ def cmd_ingest(a) -> None:
         )
         revision = getattr(commit, "oid", None) or api.repo_info(repo_id, repo_type="dataset").sha
         tag = f"v{version}"
-        existing = hf_version_tags(api, repo_id, "dataset").get(version)
-        if existing is None:
+        if version not in hf_version_tags(api, repo_id, "dataset"):
             api.create_tag(repo_id, repo_type="dataset", tag=tag, revision=revision, tag_message=f"{PIPELINE_NAME} {tag}")
             log(f"  tagged {tag}")
-        elif existing != revision:
-            log(f"  WARNING: dataset tag {tag} already exists at {existing[:8]} and was left untouched; this run uses commit {revision[:8]}")
+        else:
+            existing = hf_tag_commit(api, repo_id, "dataset", version)
+            if existing != revision:
+                log(f"  WARNING: dataset tag {tag} already exists at {existing[:8]} and was left untouched; this run uses commit {revision[:8]}")
         log(f"  dataset revision: {revision}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -1199,7 +1210,7 @@ def cmd_publish(a) -> None:
     model_tags = hf_version_tags(api, repo_id, "model")
     expected_digest = (getattr(a, "run_manifest_digest", None) or "").strip() or None
     if version in model_tags:
-        rev = model_tags[version]
+        rev = hf_tag_commit(api, repo_id, "model", version)
         existing = hf_read_json_file(api, repo_id, "model", "training/run.json", rev, token)
         if existing and expected_digest and existing.get("manifest_digest") == expected_digest:
             log(f"[publish] skip publish: model {tag} already exists with matching manifest_digest")
