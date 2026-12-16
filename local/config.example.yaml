@@ -1,8 +1,10 @@
-# MLXP 전용 파이프라인 예시 (자세한 값은 config.example 과 동일 구조)
-# cp local/config.example.yaml local/config.yaml
+# Roboflow → HF 데이터셋 → MLXP GPU pod 학습 → HF 모델
+#   cp local/config.example.yaml local/config.yaml
+#   python cli_mlx.py check      # 설정·인증 점검 (업로드 없음)
 
 pipeline:
   project: my-project
+  # 0: 입력이 같은 기존 버전이 있으면 재사용(모든 단계 스킵), 없으면 다음 번호
   version: 0
 
 label_source:
@@ -14,6 +16,7 @@ label_source:
   url: roboflow://<workspace>/<project>/latest
   auth: none
 
+# 데이터셋의 기준 저장소. MLXP 는 여기서 직접 내려받습니다.
 hf_dataset:
   url: https://huggingface.co/datasets/<org>/<dataset-name>
   private: false
@@ -24,14 +27,31 @@ hf_model:
   path_in_repo: best.pt
 
 mlxp:
-  namespace: kubeflow
-  notebook: my-notebook
-  work_dir: /home/user/work
-  container: ""
+  namespace: p-<project>          # MLXP 프로젝트 네임스페이스
+  # 학습 결과·데이터셋이 쌓이는 폴더. worker 를 쓰면 반드시 worker.mount_path 안이어야 합니다.
+  work_dir: /home/irteam/data/yolo-label-train-publish
   python_bin: python3
   ultralytics_version: "8.4.33"
   timeout_hours: 48
   poll_seconds: 30
+
+  # (1) run 마다 pod 를 띄워 볼륨을 마운트하고, 끝나면 지웁니다. GPU 는 학습 단계에서만 요청합니다.
+  worker:
+    image: mlx-public.kr.ncr.ntruss.com/mlx/notebook/kubeflow-codeserver-python:2.7.0
+    volume_claim: my-volume              # MLXP 볼륨(PVC) 이름
+    mount_path: /home/irteam/data        # pod 안에서 볼륨이 보이는 경로
+    gpu: 1
+    cpu: "12"
+    memory: 48Gi
+    # MLXP 가 pod 를 배치할 GPU 종류·존을 정하는 라벨 (같은 볼륨을 쓰는 노트북 pod 의 라벨과 동일하게).
+    #   kubectl -n <namespace> get pod <노트북>-0 --show-labels 의 *-pod-default 항목
+    labels: {}
+    # 필요할 때만: annotations: {}, node_selector: {}, tolerations: []
+    start_timeout_minutes: 15            # 이 시간 안에 pod 가 뜨지 않으면(GPU 부족 등) 실패 처리
+
+  # (2) worker 블록을 지우면, 이미 켜져 있는 노트북에서 실행합니다.
+  notebook: ""
+  container: ""                          # 노트북 Pod 의 컨테이너 이름 (비우면 기본 컨테이너)
 
 training:
   base_model: yolo11n.pt
@@ -60,7 +80,8 @@ training:
     mosaic: 1.0
 
 kubeflow:
-  # 파이프라인 run·Secret 네임스페이스 (mlxp.namespace 와 같을 수 있음, 예: p-omni)
+  # Kubeflow Pipelines 가 도는 클러스터. 이 PC 의 kind 클러스터: scripts/local_kubeflow.sh up
+  kube_context: kind-yolo-pipeline   # Secret 을 만들 클러스터. 비우면 MLXP(kubeconfig) 에 만듭니다.
   namespace: kubeflow
   credentials_secret: yolo-label-train-publish-credentials
   base_image: python:3.11-slim
