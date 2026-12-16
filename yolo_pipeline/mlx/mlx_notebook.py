@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -10,14 +11,20 @@ from typing import Callable
 
 from kubernetes import client, config
 
+KUBECONFIG_PATH = Path("/tmp/ylp-kubeconfig.yaml")
+
 
 class MlxNotebookError(Exception):
     pass
 
 
 def write_kubeconfig(yaml_text: str) -> Path:
-    path = Path("/tmp/ylp-kubeconfig.yaml")
-    path.write_text(yaml_text, encoding="utf-8")
+    """Write the kubeconfig (it holds a token) readable by the current user only."""
+    path = KUBECONFIG_PATH
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(yaml_text)
     return path
 
 
