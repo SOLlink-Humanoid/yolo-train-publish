@@ -6,6 +6,7 @@
 """
 
 import argparse
+import base64
 import json
 import os
 import subprocess
@@ -13,9 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import yaml
-
-from yolo_pipeline.mlx.pipeline_mlx import ALL_SECRET_KEYS, SECRET_GROUPS, static_flags  # noqa: E402
+from yolo_pipeline.mlx.pipeline_mlx import ALL_SECRET_KEYS, CODE_BUNDLE_KEY, static_flags  # noqa: E402
 from yolo_pipeline.cli import LOCAL_DIR, credential, load_yaml, read_key_file  # noqa: E402
 from yolo_pipeline.mlx.compile import load_config_mlx  # noqa: E402
 from yolo_pipeline.paths import REPO_ROOT  # noqa: E402
@@ -62,6 +61,50 @@ def kubectl_kubeconfig_path(creds: dict) -> Path:
     fail("mlxp.kubeconfig_file or mlxp.kubeconfig is required for kubectl")
 
 
+def kubeflow_kubectl(cfg: dict, load_credentials) -> tuple[list[str], str]:
+    """kubectl prefix (and a description of it) for the cluster and namespace that run Kubeflow Pipelines.
+
+    kubeflow.kube_context names that cluster in this machine's own kubeconfig (e.g.
+    kind-yolo-pipeline); without it the cluster is MLXP, reached with the kubeconfig from the
+    credentials, which are only loaded in that case.
+    """
+    ns = cfg["kubeflow"]["namespace"]
+    context = str(cfg["kubeflow"].get("kube_context") or "").strip()
+    if context:
+        return ["kubectl", "--context", context, "--namespace", ns], f"context          {context}"
+    kc = kubectl_kubeconfig_path(load_credentials())
+    return ["kubectl", f"--kubeconfig={kc}", "--namespace", ns], f"kubeconfig       {kc}"
+
+
+def store_code_bundle(cfg: dict, credentials_path: Path, name: str, bundle: bytes) -> None:
+    """Put the step code into the Kubeflow Pipelines namespace as ConfigMap <name> (see pipeline_mlx.CODE_FILES).
+
+    The name contains the hash of the bundle, so an existing ConfigMap already has this content.
+    """
+    kubectl, where = kubeflow_kubectl(cfg, lambda: load_yaml(credentials_path))
+    ns = cfg["kubeflow"]["namespace"]
+    found = subprocess.run(kubectl + ["get", "configmap", name], capture_output=True, text=True)
+    if found.returncode == 0:
+        print(f"code: configmap {ns}/{name} is already in the cluster")
+        return
+    if "NotFound" not in (found.stderr or ""):
+        fail(
+            f"cannot reach the cluster that runs Kubeflow Pipelines (kubectl {' '.join(where.split())}): "
+            f"{(found.stderr or '').strip()[-300:]}\nStart it first (this PC: scripts/local_kubeflow.sh up); "
+            "the pipeline's code is stored there when compiling."
+        )
+    manifest = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": name, "namespace": ns, "labels": {"app.kubernetes.io/managed-by": "yolo-label-train-publish"}},
+        "binaryData": {CODE_BUNDLE_KEY: base64.b64encode(bundle).decode("ascii")},
+    }
+    proc = subprocess.run(kubectl + ["create", "-f", "-"], input=json.dumps(manifest), text=True, capture_output=True)
+    if proc.returncode != 0:
+        fail(f"could not create configmap {ns}/{name}: {(proc.stderr or proc.stdout or '').strip()[-300:]}")
+    print(f"code: configmap {ns}/{name} created")
+
+
 def collect(cfg: dict, creds: dict) -> dict:
     data = {
         "LABEL_SOURCE_TOKEN": credential(creds, "label_source", "token"),
@@ -81,8 +124,9 @@ def collect(cfg: dict, creds: dict) -> dict:
 def run_preflight_locally(cfg: dict, data: dict) -> None:
     """Run the pipeline's preflight step here with the same code and credentials the pod will use.
 
-    It checks the notebook (kubectl exec), both Hugging Face tokens, the label source and the
-    version this run would get. Nothing is uploaded; on the notebook it only makes sure
+    It checks MLXP (with mlxp.worker: starts a small CPU pod with the volume and deletes it again;
+    with mlxp.notebook: kubectl exec into the notebook), both Hugging Face tokens, the label source
+    and the version this run would get. Nothing is uploaded; on MLXP it only makes sure
     mlxp.work_dir exists.
     """
     from yolo_pipeline.mlx import mlx_notebook, mlx_steps
@@ -127,10 +171,10 @@ def main() -> None:
         run_preflight_locally(cfg, data)
         return
     ns, name = cfg["kubeflow"]["namespace"], cfg["kubeflow"]["credentials_secret"]
-    kc = kubectl_kubeconfig_path(creds)
     for k, v in data.items():
         print(f"  {k:<22} {'set' if v else 'empty'}")
-    print(f"  kubectl kubeconfig       {kc}")
+    kubectl, where = kubeflow_kubectl(cfg, lambda: creds)
+    print(f"  kubectl {where}")
     print(f"  secret namespace         {ns}")
     if args.dry_run:
         return
@@ -141,7 +185,6 @@ def main() -> None:
         "type": "Opaque",
         "stringData": data,
     }
-    kubectl = ["kubectl", f"--kubeconfig={kc}", "--namespace", ns]
     exists = subprocess.run(kubectl + ["get", "secret", name], capture_output=True).returncode == 0
     proc = subprocess.run(
         kubectl + ["replace" if exists else "create", "-f", "-"],
