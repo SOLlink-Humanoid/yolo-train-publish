@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Command line for the yolo-label-train-publish Kubeflow pipeline.
+"""Command line for the yolo-train-publish Kubeflow pipeline.
 
     python cli.py secret     local/credentials.yaml -> Kubernetes Secret (asks for missing required values)
-    python cli.py compile    local/config.yaml -> build/yolo-label-train-publish.yaml (upload this in the Kubeflow UI)
+    python cli.py compile    local/config.yaml -> build/yolo-train-publish.yaml (upload this in the Kubeflow UI)
     python cli.py submit     compile and start a run through the Kubeflow Pipelines API
 """
 
@@ -21,7 +21,7 @@ ROOT = REPO_ROOT
 # LOCAL_DIR from yolo_pipeline.paths
 DEFAULT_CONFIG = LOCAL_DIR / "config.yaml"
 DEFAULT_CREDENTIALS = LOCAL_DIR / "credentials.yaml"
-PACKAGE_PATH = BUILD_DIR / "yolo-label-train-publish.yaml"
+PACKAGE_PATH = BUILD_DIR / "yolo-train-publish.yaml"
 
 # config.yaml keys that every run needs; they may be left empty here and filled in the Kubeflow UI instead.
 RUN_PARAMETERS = [
@@ -228,7 +228,7 @@ def cmd_secret(args) -> None:
     manifest = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": name, "namespace": namespace, "labels": {"app.kubernetes.io/part-of": "yolo-label-train-publish"}},
+        "metadata": {"name": name, "namespace": namespace, "labels": {"app.kubernetes.io/part-of": "yolo-train-publish"}},
         "type": "Opaque",
         "stringData": data,
     }
@@ -267,7 +267,7 @@ def cmd_submit(args) -> None:
         str(package),
         arguments={},
         run_name=args.run_name,
-        experiment_name=str(kf.get("experiment") or "yolo-label-train-publish"),
+        experiment_name=str(kf.get("experiment") or "yolo-train-publish"),
         namespace=kf["namespace"],
         enable_caching=False,
     )
@@ -280,7 +280,7 @@ def main() -> None:
     parser.add_argument("--credentials", type=Path, default=DEFAULT_CREDENTIALS)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("compile", help="write build/yolo-label-train-publish.yaml").set_defaults(func=cmd_compile)
+    sub.add_parser("compile", help="write build/yolo-train-publish.yaml").set_defaults(func=cmd_compile)
 
     p = sub.add_parser("secret", help="create/update the Kubernetes Secret from local/credentials.yaml")
     p.add_argument("--dry-run", action="store_true", help="show which keys would be set, without touching the cluster")

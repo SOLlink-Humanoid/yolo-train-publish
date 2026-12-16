@@ -37,7 +37,7 @@ def reconstruct_steps_from_transcript() -> str | None:
             if name not in ("Write", "StrReplace") or not isinstance(inp, dict):
                 continue
             path = inp.get("path", "")
-            if not path.endswith("yolo-label-train-publish/steps.py"):
+            if not path.endswith("yolo-train-publish/steps.py"):
                 continue
             if name == "Write":
                 text = inp.get("contents")

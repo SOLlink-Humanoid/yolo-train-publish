@@ -33,7 +33,7 @@ from yolo_pipeline.mlx import mlx_notebook, worker_pod
 from yolo_pipeline.paths import REMOTE_DIR, REPO_ROOT, STEPS_PY
 from yolo_pipeline.pipeline_manifest import build_run_manifest, manifests_match, public_url
 
-PIPELINE_NAME = "yolo-label-train-publish-mlx"
+PIPELINE_NAME = "yolo-train-publish-mlx"
 RUN_STATE_NAME = "run_state.json"
 TRAINING_INPUTS_NAME = "training_inputs.json"
 RUN_MANIFEST_PATH = "ylp/run_manifest.json"  # inside the HF dataset repo, written by steps.py ingest

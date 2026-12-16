@@ -56,7 +56,7 @@ def _request(method: str, url: str, headers: dict) -> tuple[int, dict]:
 
 def _call(method: str, path: str, api_key: str) -> tuple[int, dict]:
     """Call the Roboflow REST API. Never raises with, returns or prints the API key."""
-    headers = {"User-Agent": "yolo-label-train-publish/1.0"}
+    headers = {"User-Agent": "yolo-train-publish/1.0"}
     status, data = _request(method, f"{API_URL}/{path}", {**headers, "Authorization": f"Bearer {api_key}"})
     if status == 401:
         # Older endpoints only read the key from the query string.

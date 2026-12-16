@@ -9,7 +9,7 @@ from yolo_pipeline.cli import LOCAL_DIR, load_yaml, strip_unsupported_platform_f
 from yolo_pipeline.mlx.pipeline_mlx import compile_pipeline
 from yolo_pipeline.paths import BUILD_DIR
 
-PACKAGE = BUILD_DIR / "yolo-label-train-publish-mlx.yaml"
+PACKAGE = BUILD_DIR / "yolo-train-publish-mlx.yaml"
 
 
 def load_config_mlx(path: Path) -> dict:

@@ -1,4 +1,4 @@
-"""Kubeflow Pipelines (KFP v2) definition of yolo-label-train-publish.
+"""Kubeflow Pipelines (KFP v2) definition of yolo-train-publish.
 
     preflight -> ingest -> sync -> train -> publish
 
@@ -25,7 +25,7 @@ from kfp import compiler, dsl, kubernetes
 from yolo_pipeline.paths import REPO_ROOT
 
 ROOT = REPO_ROOT
-PIPELINE_NAME = "yolo-label-train-publish"
+PIPELINE_NAME = "yolo-train-publish"
 EMBEDDED_FILES = ("yolo_pipeline/steps.py", "remote/train.py", "remote/setup_env.sh")
 # The Kubeflow Pipelines 2.2.0 backend keeps every step's command in the Argo Workflow's
 # annotations, and Kubernetes caps all annotations of an object at 256 KiB in total.
@@ -35,7 +35,7 @@ MAX_EMBEDDED_BYTES_PER_STEP = 40_000
 # $0 is the base64 tar.gz of EMBEDDED_FILES; the remaining arguments belong to steps.py.
 BOOTSTRAP = """\
 set -e
-d=/tmp/yolo-label-train-publish
+d=/tmp/yolo-train-publish
 mkdir -p "$d"
 python3 -c 'import base64, io, sys, tarfile; tarfile.open(fileobj=io.BytesIO(base64.b64decode(sys.argv[1])), mode="r:gz").extractall(sys.argv[2])' "$0" "$d"
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore

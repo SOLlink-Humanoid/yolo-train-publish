@@ -18,7 +18,7 @@ from yolo_pipeline.mlx import mlx_notebook
 from yolo_pipeline.mlx.mlx_notebook import MlxNotebookError
 
 CONTAINER = "main"
-MANAGED_BY = "yolo-label-train-publish"
+MANAGED_BY = "yolo-train-publish"
 POLL_SECONDS = 5
 DATA_RESOURCES = {"cpu": "2", "memory": "4Gi"}
 DATA_DEADLINE_SECONDS = 6 * 3600

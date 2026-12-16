@@ -30,7 +30,7 @@ hf_model:
 mlxp:
   namespace: p-<project>          # MLXP 프로젝트 네임스페이스
   # 학습 결과·데이터셋이 쌓이는 폴더. worker 를 쓰면 반드시 worker.mount_path 안이어야 합니다.
-  work_dir: /home/irteam/data/yolo-label-train-publish
+  work_dir: /home/irteam/data/yolo-train-publish
   python_bin: python3
   ultralytics_version: "8.4.33"
   timeout_hours: 48
@@ -84,7 +84,7 @@ kubeflow:
   # Kubeflow Pipelines 가 도는 클러스터. 이 PC 의 kind 클러스터: scripts/local_kubeflow.sh up
   kube_context: kind-yolo-pipeline   # Secret 을 만들 클러스터. 비우면 MLXP(kubeconfig) 에 만듭니다.
   namespace: kubeflow
-  credentials_secret: yolo-label-train-publish-credentials
+  credentials_secret: yolo-train-publish-credentials
   base_image: python:3.11-slim
   pip_packages:
     - huggingface_hub>=0.26.0,<1
@@ -93,4 +93,4 @@ kubeflow:
   cpu: "2"
   memory: 4Gi
   host: ""
-  experiment: yolo-label-train-publish-mlx
+  experiment: yolo-train-publish-mlx

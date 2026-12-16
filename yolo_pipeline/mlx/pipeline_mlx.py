@@ -126,7 +126,7 @@ def step_shell(packages: list[str], step: str, flags: str) -> str:
     pkgs = " ".join(shlex.quote(p) for p in packages)
     # Packages go into a folder of their own, so the step works whatever user the image runs as.
     script = f"""set -e
-d=/tmp/yolo-label-train-publish
+d=/tmp/yolo-train-publish
 mkdir -p "$d"
 python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1], mode="r:gz").extractall(sys.argv[2])' "${{YOLO_PIPELINE_CODE:-{CODE_MOUNT_PATH}/{CODE_BUNDLE_KEY}}}" "$d"
 [ -w "${{HOME:-/}}" ] || export HOME=/tmp
@@ -282,7 +282,7 @@ def build_pipeline(cfg: dict, code_config_map: str) -> dsl.pipeline:
             f"--dataset-revision '{dataset_revision}' --model-revision-path '{model_revision}' --model-url-path '{model_url}'",
         )
 
-    @dsl.pipeline(name="yolo-label-train-publish-mlx")
+    @dsl.pipeline(name="yolo-train-publish-mlx")
     def yolo_label_train_publish_mlx(
         label_source_url: str = cfg["label_source"]["url"],
         label_source_auth: str = cfg["label_source"]["auth"],

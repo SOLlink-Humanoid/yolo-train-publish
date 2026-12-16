@@ -96,7 +96,7 @@ def store_code_bundle(cfg: dict, credentials_path: Path, name: str, bundle: byte
     manifest = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
-        "metadata": {"name": name, "namespace": ns, "labels": {"app.kubernetes.io/managed-by": "yolo-label-train-publish"}},
+        "metadata": {"name": name, "namespace": ns, "labels": {"app.kubernetes.io/managed-by": "yolo-train-publish"}},
         "binaryData": {CODE_BUNDLE_KEY: base64.b64encode(bundle).decode("ascii")},
     }
     proc = subprocess.run(kubectl + ["create", "-f", "-"], input=json.dumps(manifest), text=True, capture_output=True)

@@ -64,7 +64,7 @@ up() {
   echo "Kubeflow Pipelines ${PIPELINE_VERSION} is running in the cluster '${CONTEXT}'."
   echo "Next:"
   echo "  python cli_mlx.py secret          # credentials -> Secret in this cluster"
-  echo "  python compile_mlx.py             # build/yolo-label-train-publish-mlx.yaml"
+  echo "  python compile_mlx.py             # build/yolo-train-publish-mlx.yaml"
   echo "  scripts/local_kubeflow.sh ui      # http://localhost:${UI_PORT} -> Pipelines -> Upload pipeline -> Create run"
 }
 

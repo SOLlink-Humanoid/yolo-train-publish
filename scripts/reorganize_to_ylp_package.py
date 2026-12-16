@@ -139,7 +139,7 @@ from ylp.cli import LOCAL_DIR, load_yaml, strip_unsupported_platform_fields
 from ylp.mlx.pipeline_mlx import compile_pipeline
 from ylp.paths import BUILD_DIR
 
-PACKAGE = BUILD_DIR / "yolo-label-train-publish-mlx.yaml"
+PACKAGE = BUILD_DIR / "yolo-train-publish-mlx.yaml"
 
 
 def load_config_mlx(path: Path) -> dict:

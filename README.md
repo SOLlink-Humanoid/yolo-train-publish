@@ -1,4 +1,4 @@
-# yolo-label-train-publish (MLX)
+# yolo-train-publish (MLX)
 
 Roboflow 라벨 → **Hugging Face 데이터셋** → **MLXP GPU에서 YOLO 학습** → **Hugging Face 모델**까지 한 번에 돌리는 [Kubeflow Pipelines](https://www.kubeflow.org/docs/components/pipelines/) 파이프라인입니다.
 
@@ -56,7 +56,7 @@ flowchart LR
 
 ```bash
 git clone <이 저장소 URL>
-cd yolo-label-train-publish
+cd yolo-train-publish
 
 # 가상환경과 컴파일에 필요한 패키지 (한 번만)
 scripts/compile_mlx.sh
@@ -129,23 +129,23 @@ scripts/local_kubeflow.sh status  # pod 상태 확인
 ```bash
 .venv/bin/python cli_mlx.py check    # Roboflow/HF/MLXP preflight만 로컬에서 실행 (업로드 없음)
 .venv/bin/python cli_mlx.py secret   # credentials → 클러스터 Secret (kubeflow 네임스페이스)
-.venv/bin/python compile_mlx.py      # build/yolo-label-train-publish-mlx.yaml + 코드 ConfigMap 생성
+.venv/bin/python compile_mlx.py      # build/yolo-train-publish-mlx.yaml + 코드 ConfigMap 생성
 ```
 
 - **`check`**: MLXP에 짧게 CPU data pod를 띄워 볼륨·python·pip 등을 확인합니다. 실패하면 여기서 먼저 고칩니다.
-- **`secret`**: Secret 이름은 `kubeflow.credentials_secret`(기본 `yolo-label-train-publish-credentials`). 키는 Roboflow/HF 토큰과 `MLX_KUBECONFIG`입니다.
+- **`secret`**: Secret 이름은 `kubeflow.credentials_secret`(기본 `yolo-train-publish-credentials`). 키는 Roboflow/HF 토큰과 `MLX_KUBECONFIG`입니다.
 - **`compile_mlx.py`**: YAML은 `local/config.yaml` 값을 기본 파라미터로 넣습니다. 동시에 단계 코드를 ConfigMap(`yolo-pipeline-code-<해시>`)으로 **같은 클러스터에 올립니다**. 코드를 바꾼 뒤에는 반드시 다시 `compile_mlx.py`를 실행하세요. 클러스터가 꺼져 있으면 컴파일이 실패합니다.
 
 ## 5. Run 실행 (Kubeflow UI)
 
 1. 다른 터미널에서 `scripts/local_kubeflow.sh ui` 로 UI를 연다.
-2. **Pipelines** → **Upload pipeline** → `build/yolo-label-train-publish-mlx.yaml` 선택.
+2. **Pipelines** → **Upload pipeline** → `build/yolo-train-publish-mlx.yaml` 선택.
 3. **Create run** → 파라미터 확인(보통 config 기본값 그대로) → **Start**.
 
 Run이 진행되는 동안:
 
 - UI에서 단계별 로그 확인.
-- MLXP: `kubectl --kubeconfig local/omni_kubeconfig.yaml -n <mlxp.namespace> get pods -l app.kubernetes.io/managed-by=yolo-label-train-publish`
+- MLXP: `kubectl --kubeconfig local/omni_kubeconfig.yaml -n <mlxp.namespace> get pods -l app.kubernetes.io/managed-by=yolo-train-publish`
 
 정상적으로 끝나면 HF 데이터셋·모델 repo에 `vN` 태그가 생기고, MLXP 볼륨에 `datasets/vN`, `runs/vN`이 남습니다. 파이프라인이 만든 MLXP pod는 단계가 끝나면 삭제됩니다.
 
@@ -164,10 +164,11 @@ Run이 진행되는 동안:
 ## 7. 저장소 안의 다른 CLI
 
 - **`cli_mlx.py`**: 이 문서의 MLX 파이프라인 (`secret`, `check`).
-- **`cli.py`**: 예전 SSH/jump 호스트 기반 GPU 서버용 파이프라인 (`yolo-label-train-publish.yaml`). MLX worker 방식과는 별개입니다.
+- **`cli.py`**: 예전 SSH/jump 호스트 기반 GPU 서버용 파이프라인 (`yolo-train-publish.yaml`). MLX worker 방식과는 별개입니다.
 
 ## 8. 운영 메모
 
+- MLXP 볼륨에 예전 경로(`.../yolo-label-train-publish`)로 이미 데이터·학습 결과가 있으면, manifest가 바뀌지 않도록 `mlxp.work_dir`를 **기존 경로 그대로** 둘 수 있습니다. 새 환경에서는 `yolo-train-publish` 경로를 쓰면 됩니다.
 - 로컬 kind는 **학습을 하지 않습니다**. 학습은 항상 MLXP GPU pod에서만 일어납니다.
 - `build/`와 클러스터 안 Secret·ConfigMap은 환경마다 다릅니다. 팀원마다 자기 PC에서 `secret` + `compile`을 실행하는 것이 안전합니다.
 - MLXP 계정·볼륨이 없는 사람은 `check`와 ingest까지는 맞출 수 있으나, **sync/train부터 MLXP와 GPU가 필요**합니다.
