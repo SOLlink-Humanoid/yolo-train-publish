@@ -11,7 +11,7 @@ from typing import Callable
 
 from kubernetes import client, config
 
-KUBECONFIG_PATH = Path("/tmp/ylp-kubeconfig.yaml")
+KUBECONFIG_PATH = Path("/tmp/yolo-pipeline-kubeconfig.yaml")
 
 
 class MlxNotebookError(Exception):
@@ -66,9 +66,12 @@ def _kubectl(
     *args: str,
     check: bool = True,
     timeout: int | None = None,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess:
     cmd = [kubectl_bin(), "--kubeconfig", str(kubeconfig), "-n", namespace, *args]
-    return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout)
+    # Without input kubectl must not read the step's own stdin.
+    stdin = {"input": stdin_text} if stdin_text is not None else {"stdin": subprocess.DEVNULL}
+    return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout, **stdin)
 
 
 def exec_cmd(
@@ -79,12 +82,18 @@ def exec_cmd(
     command: str,
     timeout_sec: int = 7200,
     check: bool = True,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess:
-    args = ["exec", pod]
+    """Run a shell command in the pod. stdin_text is sent on stdin (for values that must not
+    appear in the command line, such as tokens)."""
+    args = ["exec"]
+    if stdin_text is not None:
+        args.append("-i")
+    args.append(pod)
     if container:
         args.extend(["-c", container])
     args.extend(["--", "sh", "-c", command])
-    return _kubectl(kubeconfig, namespace, *args, timeout=timeout_sec, check=check)
+    return _kubectl(kubeconfig, namespace, *args, timeout=timeout_sec, check=check, stdin_text=stdin_text)
 
 
 def cp_to_pod(

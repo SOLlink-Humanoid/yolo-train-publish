@@ -71,6 +71,14 @@ def build_run_manifest(
             "python_bin": str(mlxp.get("python_bin", "python3")).strip() or "python3",
             "ultralytics_version": str(mlxp.get("ultralytics_version", "")).strip(),
         }
+        worker = mlxp.get("worker")
+        if worker:
+            # Where and with what environment the training runs; pod sizes do not change the result.
+            manifest["mlxp"]["worker"] = {
+                "image": str(worker.get("image", "")).strip(),
+                "volume_claim": str(worker.get("volume_claim", "")).strip(),
+                "mount_path": str(worker.get("mount_path", "")).rstrip("/"),
+            }
     manifest["digest"] = manifest_digest(manifest)
     return manifest
 
