@@ -1,21 +1,34 @@
 #!/usr/bin/env python3
-"""Secret helper for MLX pipeline (kubeconfig + HF tokens, no SSH)."""
+"""Secret helper for MLX pipeline (kubeconfig + HF tokens, no SSH).
+
+    python cli_mlx.py check     run the pipeline's preflight step on this machine (nothing is uploaded)
+    python cli_mlx.py secret    local/credentials.yaml -> Kubernetes Secret
+"""
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
 
-from yolo_pipeline.mlx.pipeline_mlx import ALL_SECRET_KEYS, SECRET_GROUPS  # noqa: E402
+from yolo_pipeline.mlx.pipeline_mlx import ALL_SECRET_KEYS, SECRET_GROUPS, static_flags  # noqa: E402
 from yolo_pipeline.cli import LOCAL_DIR, credential, load_yaml, read_key_file  # noqa: E402
 from yolo_pipeline.mlx.compile import load_config_mlx  # noqa: E402
+from yolo_pipeline.paths import REPO_ROOT  # noqa: E402
 
 
 def fail(msg: str) -> None:
     sys.exit(f"error: {msg}")
+
+
+def kubeconfig_file_path(path_ref: str) -> Path:
+    """mlxp.kubeconfig_file as a path; a relative one is looked up from the repository root."""
+    p = Path(path_ref).expanduser()
+    return p if p.is_absolute() else (REPO_ROOT / p).resolve()
 
 
 def read_kubeconfig(creds: dict) -> str:
@@ -24,7 +37,7 @@ def read_kubeconfig(creds: dict) -> str:
     if inline and path_ref:
         fail("set only one of mlxp.kubeconfig_file and mlxp.kubeconfig")
     if path_ref:
-        return read_key_file(path_ref, "mlxp.kubeconfig_file")
+        return read_key_file(str(kubeconfig_file_path(path_ref)), "mlxp.kubeconfig_file")
     if inline:
         return inline
     fail("mlxp.kubeconfig_file or mlxp.kubeconfig is required")
@@ -35,11 +48,9 @@ def kubectl_kubeconfig_path(creds: dict) -> Path:
     path_ref = (creds.get("mlxp") or {}).get("kubeconfig_file", "").strip()
     inline = (creds.get("mlxp") or {}).get("kubeconfig", "").strip()
     if path_ref:
-        text = read_key_file(path_ref, "mlxp.kubeconfig_file")
-        p = Path(path_ref).expanduser()
-        if not p.is_absolute():
-            p = (REPO_ROOT / p).resolve()
-        if p.is_file() and text.lstrip().startswith("apiVersion:"):
+        p = kubeconfig_file_path(path_ref)
+        text = read_key_file(str(p), "mlxp.kubeconfig_file")
+        if text.lstrip().startswith("apiVersion:"):
             return p
         tmp = LOCAL_DIR / ".mlx-kubectl.kubeconfig.yaml"
         tmp.write_text(text, encoding="utf-8")
@@ -67,21 +78,54 @@ def collect(cfg: dict, creds: dict) -> dict:
     return data
 
 
+def run_preflight_locally(cfg: dict, data: dict) -> None:
+    """Run the pipeline's preflight step here with the same code and credentials the pod will use.
+
+    It checks the notebook (kubectl exec), both Hugging Face tokens, the label source and the
+    version this run would get. Nothing is uploaded; on the notebook it only makes sure
+    mlxp.work_dir exists.
+    """
+    from yolo_pipeline.mlx import mlx_notebook, mlx_steps
+
+    os.environ.update(data)
+    with tempfile.TemporaryDirectory() as tmp:
+        # Keep the temporary kubeconfig copy private to this run (removed with the folder).
+        mlx_notebook.KUBECONFIG_PATH = Path(tmp) / "kubeconfig.yaml"
+        mlx_steps.main(
+            [
+                "preflight",
+                *static_flags(cfg),
+                "--label-source", str(cfg["label_source"]["url"]),
+                "--label-source-auth", str(cfg["label_source"]["auth"]),
+                "--hf-dataset-repo", str(cfg["hf_dataset"]["url"]),
+                "--hf-model-repo", str(cfg["hf_model"]["url"]),
+                "--hf-model-private", str(bool(cfg["hf_model"]["private"])).lower(),
+                "--path-in-repo", str(cfg["hf_model"]["path_in_repo"]),
+                "--project", str(cfg["pipeline"]["project"]),
+                "--version", str(cfg["pipeline"]["version"]),
+                "--version-out-path", str(Path(tmp) / "version"),
+                "--label-source-out-path", str(Path(tmp) / "label_source"),
+            ]
+        )
+
+
 def main() -> None:
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, default=LOCAL_DIR / "config.yaml")
     p.add_argument("--credentials", type=Path, default=LOCAL_DIR / "credentials.yaml")
     p.add_argument("--dry-run", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("secret")
+    sub.add_parser("check")
     args = p.parse_args()
-    if args.cmd != "secret":
-        return
     cfg = load_config_mlx(args.config)
     if "mlxp" not in cfg:
         fail("config needs mlxp section")
     creds = load_yaml(args.credentials)
     data = collect(cfg, creds)
+    if args.cmd == "check":
+        run_preflight_locally(cfg, data)
+        return
     ns, name = cfg["kubeflow"]["namespace"], cfg["kubeflow"]["credentials_secret"]
     kc = kubectl_kubeconfig_path(creds)
     for k, v in data.items():
@@ -116,6 +160,7 @@ def main() -> None:
                 f"Check: kubectl --kubeconfig=... auth can-i create secrets -n <ns>"
             )
         fail(f"kubectl failed ({proc.returncode})")
+    print(f"secret {ns}/{name} {'updated' if exists else 'created'}")
 
 
 if __name__ == "__main__":
