@@ -1,10 +1,13 @@
 # yolo-train-publish (MLX)
 
-Roboflow 라벨 → **Hugging Face 데이터셋** → **MLXP GPU에서 YOLO 학습** → **Hugging Face 모델**까지 한 번에 돌리는 [Kubeflow Pipelines](https://www.kubeflow.org/docs/components/pipelines/) 파이프라인입니다.
+라벨 저장소 → **Hugging Face 데이터셋** → **GPU에서 YOLO 학습** → **Hugging Face 모델**까지 한 번에 돌리는 [Kubeflow Pipelines](https://www.kubeflow.org/docs/components/pipelines/) 파이프라인입니다.
 
-- **오케스트레이션**: 각자 PC의 Docker + [kind](https://kind.sigs.k8s.io/) 안에 Kubeflow Pipelines만 설치해 실행합니다 (`scripts/local_kubeflow.sh`).
-- **데이터·모델의 기준 저장소**: Hugging Face (데이터셋 repo, 모델 repo).
-- **학습**: MLXP 클러스터에 run마다 pod를 띄워 볼륨(PVC)을 마운트하고 GPU로 학습합니다. 학습이 끝나면 pod는 삭제됩니다.
+- **오케스트레이션 (고정)**: 각자 PC의 Docker + [kind](https://kind.sigs.k8s.io/) 안 Kubeflow Pipelines (`scripts/local_kubeflow.sh`).
+- **허브 (고정)**: Hugging Face 데이터셋·모델 repo (`vN` 태그, manifest).
+- **라벨 ingest (어댑터)**: 기본 **Roboflow** (`roboflow://…`) — 동봉·실사용. 다른 저장소는 같은 계약으로 구현.
+- **GPU 학습 (어댑터)**: 기본 **MLXP** (`compute.backend: mlxp`) — 동봉·실사용. 다른 환경은 compute 어댑터 하나로 구현.
+
+확장 방법: [pipeline_extensions.md](pipeline_extensions.md). 수집기는 [robot-frame-sampler](https://github.com/SOLlink-Humanoid/robot-frame-sampler)와 같은 어댑터 방식입니다.
 
 UI는 이 프로젝트가 만든 화면이 아니라, Kubeflow Pipelines가 제공하는 기본 웹 UI입니다. `http://localhost:8080`은 로컬 클러스터의 `ml-pipeline-ui`에 포트 포워딩한 주소입니다.
 
@@ -12,11 +15,11 @@ UI는 이 프로젝트가 만든 화면이 아니라, Kubeflow Pipelines가 제�
 
 | 단계 | 하는 일 |
 |------|---------|
-| `preflight` | MLXP 접속·볼륨·토큰·버전 번호 확인 (업로드 없음) |
-| `ingest` | Roboflow에서 YOLO 내보내기 → HF 데이터셋 repo에 `vN` 태그로 업로드 |
-| `mlx_sync` | HF 데이터셋을 MLXP 볼륨의 `datasets/vN`으로 내려받기 |
-| `mlx_train` | 볼륨에서 Ultralytics로 학습 → `runs/vN/weights/best.pt` |
-| `publish` | `best.pt`와 학습 메타데이터를 HF 모델 repo에 `vN` 태그로 업로드 |
+| `preflight` | compute·HF·라벨 소스·버전 확인 (업로드 없음) |
+| `ingest` | 라벨 어댑터 export → HF 데이터셋 repo `vN` |
+| `mlx_sync` | HF 데이터셋 → compute 쪽 스테이징 (MLXP 기본) |
+| `mlx_train` | 스테이징 데이터로 Ultralytics 학습 (MLXP 기본) |
+| `publish` | compute에서 가중치 수집 → HF 모델 repo `vN` |
 
 동일한 입력(라벨 소스, HF repo, 학습 파라미터, MLXP worker 설정 등)이면 manifest digest가 같아지고, 이미 끝난 단계는 **스킵**합니다. `pipeline.version: 0`이면 manifest가 일치하는 기존 `vN`을 재사용하고, 없으면 다음 번호를 씁니다.
 
