@@ -26,9 +26,15 @@ CODE_FILES: tuple[str, ...] = (
     "yolo_pipeline/paths.py",
     "yolo_pipeline/steps.py",
     "yolo_pipeline/pipeline_manifest.py",
+    "yolo_pipeline/label_source_adapter.py",
+    "yolo_pipeline/label_source_factory.py",
     "yolo_pipeline/roboflow_source.py",
+    "yolo_pipeline/roboflow_label_adapter.py",
+    "yolo_pipeline/compute_adapter.py",
+    "yolo_pipeline/compute_factory.py",
     "yolo_pipeline/mlx/__init__.py",
     "yolo_pipeline/mlx/mlx_steps.py",
+    "yolo_pipeline/mlx/mlx_compute_backend.py",
     "yolo_pipeline/mlx/mlx_notebook.py",
     "yolo_pipeline/mlx/worker_pod.py",
     "yolo_pipeline/mlx/fetch_dataset.py",
@@ -104,7 +110,9 @@ def static_flags(cfg: dict) -> list[str]:
         {"model": training["base_model"], "train": {**training["train"], **training["augment"]}},
         sort_keys=True,
     )
+    compute_backend = str((cfg.get("compute") or {}).get("backend") or "mlxp").strip() or "mlxp"
     flags = [
+        "--compute-backend", compute_backend,
         "--mlxp-namespace", str(mlx["namespace"]),
         *mlxp_target_flags(mlx),
         "--mlxp-work-dir", str(mlx["work_dir"]),

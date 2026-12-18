@@ -25,10 +25,20 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from huggingface_hub import HfApi
 
-from yolo_pipeline import roboflow_source
+from yolo_pipeline.compute_adapter import ComputeError
+from yolo_pipeline.compute_factory import get_compute_backend
+from yolo_pipeline.label_source_adapter import LabelSourceError
+from yolo_pipeline.label_source_factory import (
+    get_label_adapter,
+    pin_label_source,
+    resolve_label_ingest,
+    assert_label_pinned_for_manifest,
+    supported_label_schemes,
+)
 from yolo_pipeline.mlx import mlx_notebook, worker_pod
 from yolo_pipeline.paths import REMOTE_DIR, REPO_ROOT, STEPS_PY
 from yolo_pipeline.pipeline_manifest import build_run_manifest, manifests_match, public_url
@@ -73,6 +83,10 @@ def as_bool(value) -> bool:
 
 def int_arg(text: str) -> int:
     return int(float(text))
+
+
+def compute_backend_id(args) -> str:
+    return ((getattr(args, "compute_backend", None) or "mlxp").strip().lower() or "mlxp")
 
 
 def worker_settings(args) -> dict | None:
@@ -220,9 +234,22 @@ def training_payload(train_params_json: str) -> dict:
 
 def make_manifest(args, version: int | None = None) -> dict:
     label_source = (args.label_source or "").strip()
-    parsed = roboflow_source.parse(label_source)
-    if parsed and not parsed[2].isdigit():
-        fail("label source is not pinned to a version number (the preflight step resolves roboflow://.../latest)")
+    try:
+        assert_label_pinned_for_manifest(label_source)
+    except LabelSourceError as exc:
+        fail(str(exc))
+    backend = compute_backend_id(args)
+    mlxp_payload = None
+    if backend == "mlxp":
+        mlxp_payload = {
+            "namespace": args.mlxp_namespace,
+            "notebook": args.mlxp_notebook,
+            "work_dir": args.mlxp_work_dir,
+            "container": args.mlxp_container,
+            "python_bin": args.mlxp_python_bin,
+            "ultralytics_version": args.mlxp_ultralytics_version,
+            "worker": worker_settings(args),
+        }
     return build_run_manifest(
         pipeline_name=PIPELINE_NAME,
         project=args.project,
@@ -233,16 +260,9 @@ def make_manifest(args, version: int | None = None) -> dict:
         hf_model_repo=args.hf_model_repo,
         hf_model_path_in_repo=args.path_in_repo,
         hf_model_private=bool(args.hf_model_private),
-        mlxp={
-            "namespace": args.mlxp_namespace,
-            "notebook": args.mlxp_notebook,
-            "work_dir": args.mlxp_work_dir,
-            "container": args.mlxp_container,
-            "python_bin": args.mlxp_python_bin,
-            "ultralytics_version": args.mlxp_ultralytics_version,
-            "worker": worker_settings(args),
-        },
+        mlxp=mlxp_payload,
         training=training_payload(args.train_params),
+        compute={"backend": backend},
     )
 
 
@@ -366,8 +386,7 @@ def resolve_version(args, dataset_api: HfApi, model_api: HfApi, dataset_repo: st
 # --------------------------------------------------------------------------- #
 
 
-def cmd_preflight(args) -> None:
-    log("[1/4] MLXP")
+def mlx_preflight_compute(args) -> None:
     with Remote(args) as remote:
         r = remote.run(
             f"mkdir -p {q(remote.work)} && test -w {q(remote.work)} && command -v {q(remote.python)} "
@@ -393,6 +412,15 @@ def cmd_preflight(args) -> None:
             else:
                 log("  WARNING: nvidia-smi failed on the notebook; training needs a GPU unless device is cpu")
 
+
+def cmd_preflight(args) -> None:
+    backend = get_compute_backend(compute_backend_id(args))
+    log(f"[1/4] Compute ({backend.backend_id()})")
+    try:
+        backend.preflight_compute(args)
+    except ComputeError as exc:
+        fail(str(exc))
+
     log("[2/4] Hugging Face tokens")
     dataset_repo, model_repo = parse_hf_repo(args.hf_dataset_repo), parse_hf_repo(args.hf_model_repo)
     dataset_api = check_hf_token("hf_dataset", env("HF_DATASET_TOKEN"), dataset_repo, "dataset")
@@ -401,8 +429,19 @@ def cmd_preflight(args) -> None:
     log("[3/4] Label source")
     if not (args.label_source or "").strip():
         fail("label_source.url is empty")
-    args.label_source = roboflow_source.pin_version(args.label_source, env("LABEL_SOURCE_TOKEN", required=False))
-    log(f"  {public_url(args.label_source)}")
+    try:
+        args.label_source = pin_label_source(
+            args.label_source.strip(),
+            lambda: env("LABEL_SOURCE_TOKEN", required=False),
+        )
+    except LabelSourceError as exc:
+        fail(str(exc))
+    ls = args.label_source.strip()
+    scheme = urlsplit(ls).scheme.lower()
+    if scheme in supported_label_schemes():
+        log(f"  {public_url(ls)} ({get_label_adapter(ls).backend_id()})")
+    else:
+        log(f"  {public_url(ls)}")
 
     log("[4/4] Version")
     version = resolve_version(args, dataset_api, model_api, dataset_repo, model_repo)
@@ -433,14 +472,18 @@ def cmd_ingest(args) -> None:
     label_source = args.label_source.strip()
     dataset_repo = parse_hf_repo(args.hf_dataset_repo)
     tags = hf_version_tags(HfApi(token=env("HF_DATASET_TOKEN")), dataset_repo, "dataset")
-    if version in tags:
-        # Nothing is downloaded: steps.py compares the stored manifest and skips (same) or fails (different).
-        source_url, source_auth = public_url(label_source), "none"
-    elif roboflow_source.is_roboflow(label_source):
-        log(f"[ingest] requesting the Roboflow export of {label_source}")
-        source_url, source_auth = roboflow_source.export_link(label_source, env("LABEL_SOURCE_TOKEN")), "none"
-    else:
-        source_url, source_auth = label_source, (args.label_source_auth or "none")
+    try:
+        scheme = urlsplit(label_source).scheme.lower()
+        if version not in tags and scheme in supported_label_schemes():
+            log(f"[ingest] requesting export from {get_label_adapter(label_source).backend_id()} for {public_url(label_source)}")
+        source_url, source_auth = resolve_label_ingest(
+            label_source,
+            args.label_source_auth or "none",
+            lambda: env("LABEL_SOURCE_TOKEN", required=False),
+            skip_download=version in tags,
+        )
+    except LabelSourceError as exc:
+        fail(str(exc))
 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
         json.dump(manifest, tf, ensure_ascii=False, indent=2)
@@ -502,7 +545,7 @@ def fetch_dataset(remote: Remote, args, paths: dict, revision: str) -> None:
     log(f"[mlx_sync] {(r.stdout.strip().splitlines() or ['done'])[-1]}")
 
 
-def cmd_mlx_sync(args) -> None:
+def mlx_sync_dataset(args) -> None:
     revision = dataset_revision_of(args)
     manifest = make_manifest(args)
     with Remote(args) as remote:
@@ -671,7 +714,7 @@ def report_training(remote: Remote, args, paths: dict) -> None:
     log(f"mlx_train OK -> {find_best(remote, paths)} metrics={summary.get('metrics', {})}")
 
 
-def cmd_mlx_train(args) -> None:
+def mlx_run_training(args) -> None:
     revision = dataset_revision_of(args)
     manifest = make_manifest(args)
     inputs = {"manifest_digest": manifest["digest"], "dataset_revision": revision}
@@ -715,9 +758,52 @@ def cmd_mlx_train(args) -> None:
         report_training(remote, args, paths)
 
 
+def cmd_mlx_sync(args) -> None:
+    try:
+        get_compute_backend(compute_backend_id(args)).sync_dataset(args)
+    except ComputeError as exc:
+        fail(str(exc))
+
+
+def cmd_mlx_train(args) -> None:
+    try:
+        get_compute_backend(compute_backend_id(args)).run_training(args)
+    except ComputeError as exc:
+        fail(str(exc))
+
+
 # --------------------------------------------------------------------------- #
-# Step: publish (MLXP best.pt -> Hugging Face model repo, tagged v<N>)
+# Step: publish (compute best.pt -> Hugging Face model repo, tagged v<N>)
 # --------------------------------------------------------------------------- #
+
+
+def mlx_collect_publish_artifacts(
+    args,
+    *,
+    manifest: dict,
+    revision: str,
+    version: int,
+    weights_path: Path,
+    training_dir: Path,
+) -> dict:
+    with Remote(args) as remote:
+        paths = layout(remote.work, args.project, version)
+        stored = remote.read_json(f"{paths['state']}/{RUN_STATE_NAME}")
+        if not (run_state_matches(stored, manifest, revision) and stored.get("train_completed")):
+            fail(f"{paths['run']} holds no finished training for these inputs")
+        best = find_best(remote, paths)
+        if not best:
+            fail(f"no best.pt under {paths['run']}")
+        summary = remote.read_json(f"{paths['state']}/metrics.json") or {}
+        remote.get(best, weights_path)
+        if not weights_path.is_file() or weights_path.stat().st_size == 0:
+            fail(f"could not copy trained weights from compute environment")
+        log(f"[publish] {weights_path.name}: {weights_path.stat().st_size / 1e6:.1f} MB from {best}")
+        run_dir = str(Path(best).parent.parent)
+        for name in ("args.yaml", "results.csv"):
+            if remote.exists(f"{run_dir}/{name}"):
+                remote.get(f"{run_dir}/{name}", training_dir / name)
+    return summary
 
 
 def cmd_publish(args) -> None:
@@ -756,23 +842,17 @@ def cmd_publish(args) -> None:
         training_dir = out / "training"
         training_dir.mkdir(exist_ok=True)
 
-        with Remote(args) as remote:
-            paths = layout(remote.work, args.project, version)
-            stored = remote.read_json(f"{paths['state']}/{RUN_STATE_NAME}")
-            if not (run_state_matches(stored, manifest, revision) and stored.get("train_completed")):
-                fail(f"{paths['run']} on MLXP holds no finished training for these inputs")
-            best = find_best(remote, paths)
-            if not best:
-                fail(f"no best.pt under {paths['run']} on MLXP")
-            summary = remote.read_json(f"{paths['state']}/metrics.json") or {}
-            remote.get(best, weights)
-            if not weights.is_file() or weights.stat().st_size == 0:
-                fail(f"could not copy {best} from MLXP")
-            log(f"[publish] {path_in_repo}: {weights.stat().st_size / 1e6:.1f} MB from {best}")
-            run_dir = str(Path(best).parent.parent)
-            for name in ("args.yaml", "results.csv"):
-                if remote.exists(f"{run_dir}/{name}"):
-                    remote.get(f"{run_dir}/{name}", training_dir / name)
+        try:
+            summary = get_compute_backend(compute_backend_id(args)).collect_publish_artifacts(
+                args,
+                manifest=manifest,
+                revision=revision,
+                version=version,
+                weights_path=weights,
+                training_dir=training_dir,
+            )
+        except ComputeError as exc:
+            fail(str(exc))
 
         record = {
             "pipeline": PIPELINE_NAME,
@@ -814,6 +894,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def step(name: str, func, *extra: str) -> None:
         sp = sub.add_parser(name)
+        sp.add_argument("--compute-backend", default="mlxp")
         sp.add_argument("--mlxp-namespace", required=True)
         sp.add_argument("--mlxp-notebook", default="")
         sp.add_argument("--mlxp-worker", default="", help="mlxp.worker as JSON; empty = use --mlxp-notebook")
@@ -863,7 +944,7 @@ def main(argv: list[str] | None = None) -> None:
         fail(f"kubectl {shown} failed with exit code {exc.returncode}: {detail}")
     except subprocess.TimeoutExpired as exc:
         fail(f"kubectl timed out after {exc.timeout}s")
-    except (mlx_notebook.MlxNotebookError, roboflow_source.RoboflowSourceError) as exc:
+    except (mlx_notebook.MlxNotebookError, LabelSourceError, ComputeError) as exc:
         fail(str(exc))
 
 

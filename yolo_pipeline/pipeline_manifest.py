@@ -47,6 +47,7 @@ def build_run_manifest(
     hf_model_private: bool,
     mlxp: dict[str, Any] | None,
     training: dict[str, Any],
+    compute: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,
@@ -62,6 +63,8 @@ def build_run_manifest(
         },
         "training": training,
     }
+    if compute:
+        manifest["compute"] = {"backend": str(compute.get("backend", "")).strip() or "mlxp"}
     if mlxp:
         manifest["mlxp"] = {
             "namespace": str(mlxp.get("namespace", "")).strip(),
